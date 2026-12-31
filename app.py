@@ -112,34 +112,26 @@ HTML = '''
 </head>
 <body>
 <div class="card">
-  <div style="text-align: center; margin-bottom: 10px;">
-  <svg width="56" height="56" viewBox="0 0 24 24" fill="none" stroke="#2563eb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="margin: 0 auto 6px; display: block;">
-    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
-    <polyline points="17 8 12 3 7 8"></polyline>
-    <line x1="12" y1="3" x2="12" y2="15"></line>
-  </svg>
-  <div style="font-size: 16px; font-weight: bold; color: #1e293b;">Gửi tất cả file</div>
-</div>
+  /* Huy hiệu 2 File truyền dữ liệu */
+.rooster-wrap { margin-bottom: 14px; display: flex; justify-content: center; }
+.transfer-badge {
+    width: 140px; height: 84px; border-radius: 20px;
+    background: linear-gradient(135deg, #eff6ff 0%, #dbeafe 100%);
+    border: 2px solid #93c5fd;
+    box-shadow: 0 6px 16px rgba(37, 99, 235, 0.15);
+    display: flex; justify-content: center; align-items: center;
+    overflow: hidden;
+}
+@keyframes flyData {
+    0% { transform: translateX(-14px); opacity: 0; }
+    30% { opacity: 1; }
+    70% { opacity: 1; }
+    100% { transform: translateX(14px); opacity: 0; }
+}
+.data-dot-1 { animation: flyData 1.6s infinite ease-in-out; }
+.data-dot-2 { animation: flyData 1.6s infinite ease-in-out 0.5s; }
+.data-dot-3 { animation: flyData 1.6s infinite ease-in-out 1.0s; }
 
-  <div class="rooster-wrap">
-    <div class="rooster-badge">
-      <svg width="84" height="84" viewBox="0 0 128 128" xmlns="http://w3.org">
-        <path d="M46 76 C18 68, 12 32, 34 18 C25 36, 30 55, 49 68 Z" fill="#065f46"/>
-        <path d="M43 80 C12 78, 6 46, 24 30 C19 48, 27 64, 46 73 Z" fill="#047857"/>
-        <path d="M47 84 C18 90, 14 66, 28 50 C25 65, 34 76, 51 80 Z" fill="#1d4ed8"/>
-        <path d="M62 94 L59 114 M59 114 L51 118 M59 114 L67 118" stroke="#b45309" stroke-width="4" stroke-linecap="round"/>
-        <path d="M75 94 L78 114 M78 114 L71 118 M78 114 L86 118" stroke="#b45309" stroke-width="4" stroke-linecap="round"/>
-        <path d="M44 74 C44 50, 66 44, 76 26 C83 15, 96 17, 98 29 C100 43, 94 58, 91 74 C88 92, 66 99, 51 92 C43 88, 42 82, 44 74 Z" fill="#c2410c"/>
-        <path d="M76 26 C83 15, 96 17, 98 29 C99 39, 93 49, 86 54 L80 47 L75 54 L71 45 Z" fill="#facc15"/>
-        <path d="M53 66 C65 56, 83 61, 80 77 C78 88, 58 88, 51 77 Z" fill="#991b1b"/>
-        <path d="M77 18 C75 7, 81 5, 85 12 C87 3, 94 4, 93 13 C98 7, 103 13, 97 20 Z" fill="#dc2626"/>
-        <path d="M96 32 C101 37, 98 45, 92 43 C90 40, 91 34, 96 32 Z" fill="#dc2626"/>
-        <polygon points="98,24 113,27 98,32" fill="#f59e0b"/>
-        <circle cx="90" cy="24" r="3" fill="#0f172a"/>
-        <circle cx="91" cy="23" r="1" fill="#ffffff"/>
-      </svg>
-    </div>
-  </div>
 
   <!-- Dòng chữ chạy nhiều màu -->
   <div class="marquee-wrap">
