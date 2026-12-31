@@ -10,7 +10,7 @@ def cleanup_loop():
     while True:
         now = time.time()
         for code in list(rooms_db.keys()):
-            if now - rooms_db[code]['last_active'] > 600: # Tự xóa phòng sau 10 phút không hoạt động
+            if now - rooms_db[code]['last_active'] > 600:
                 for msg in rooms_db[code]['messages']:
                     if msg['type'] == 'file' and os.path.exists(msg['path']):
                         os.remove(msg['path'])
@@ -24,21 +24,28 @@ HTML = '''
 <html lang="vi">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
 <title>Send Flash - Nguyễn Huy Lê</title>
 <style>
   * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
-  body { background: #f1f5f9; display: flex; justify-content: center; align-items: center; min-height: 100vh; margin: 0; padding: 14px; }
-  .card { background: #fff; width: 100%; max-width: 440px; border-radius: 22px; padding: 22px; box-shadow: 0 12px 32px rgba(0,0,0,0.08); text-align: center; overflow: hidden; }
+  body { background: #f1f5f9; display: flex; justify-content: center; align-items: center; min-height: 100vh; margin: 0; padding: 12px; }
+  .card { background: #fff; width: 100%; max-width: 420px; border-radius: 22px; padding: 20px 18px; box-shadow: 0 12px 32px rgba(0,0,0,0.08); text-align: center; overflow: hidden; }
   
-  /* Ảnh Gà Trống Oai Vệ */
+  /* Huy hiệu Gà Trống Oai Vệ */
   .rooster-wrap { margin-bottom: 12px; display: flex; justify-content: center; }
-  .rooster-img { width: 105px; height: 105px; object-fit: cover; border-radius: 50%; border: 3px solid #f59e0b; box-shadow: 0 6px 16px rgba(245, 158, 11, 0.35); }
+  .rooster-badge {
+    width: 100px; height: 100px; border-radius: 50%;
+    background: radial-gradient(circle at 30% 30%, #fef3c7, #f59e0b);
+    border: 3px solid #d97706;
+    box-shadow: 0 6px 16px rgba(217, 119, 6, 0.35);
+    display: flex; justify-content: center; align-items: center;
+    overflow: hidden;
+  }
 
   /* Chữ chạy nhiều màu */
   .marquee-wrap { background: #0f172a; padding: 9px 0; border-radius: 12px; margin-bottom: 18px; overflow: hidden; white-space: nowrap; box-shadow: inset 0 2px 6px rgba(0,0,0,0.3); }
   .marquee-text {
-    display: inline-block; padding-left: 100%; font-weight: 800; font-size: 16px; letter-spacing: 0.5px;
+    display: inline-block; padding-left: 100%; font-weight: 800; font-size: 15px; letter-spacing: 0.5px;
     background: linear-gradient(90deg, #ff3b30, #ff9500, #ffcc00, #34c759, #00c7be, #007aff, #af52de, #ff2d55);
     background-size: 200% auto;
     -webkit-background-clip: text;
@@ -48,53 +55,82 @@ HTML = '''
   @keyframes marquee { 0% { transform: translate(0, 0); } 100% { transform: translate(-100%, 0); } }
   @keyframes rainbow { 0% { background-position: 0% center; } 100% { background-position: 200% center; } }
 
-  /* Màn hình chính trước khi kết nối */
-  .upload-box { border: 2px dashed #94a3b8; border-radius: 16px; height: 150px; display: flex; flex-direction: column; justify-content: center; align-items: center; cursor: pointer; transition: 0.2s; background: #f8fafc; }
+  /* Màn hình chính */
+  .upload-box { border: 2px dashed #94a3b8; border-radius: 16px; height: 140px; display: flex; flex-direction: column; justify-content: center; align-items: center; cursor: pointer; transition: 0.2s; background: #f8fafc; }
   .upload-box:hover { border-color: #2563eb; background: #eff6ff; }
-  .plus { font-size: 52px; color: #2563eb; line-height: 1; font-weight: 300; }
-  .upload-text { margin-top: 6px; font-size: 14px; color: #64748b; padding: 0 12px; }
+  .plus { font-size: 48px; color: #2563eb; line-height: 1; font-weight: 300; }
+  .upload-text { margin-top: 6px; font-size: 13px; color: #64748b; padding: 0 10px; }
 
-  .btn-create-room { width: 100%; margin-top: 12px; padding: 12px; background: #0f172a; color: #fff; border: none; border-radius: 12px; font-size: 14px; font-weight: 600; cursor: pointer; }
+  .btn-create-room { width: 100%; margin-top: 12px; padding: 12px 10px; background: #0f172a; color: #fff; border: none; border-radius: 12px; font-size: 14px; font-weight: 600; cursor: pointer; }
   .btn-create-room:hover { background: #1e293b; }
 
   .divider { margin: 20px 0; border-top: 1px solid #e2e8f0; position: relative; }
-  .divider span { background: #fff; padding: 0 12px; color: #94a3b8; font-size: 12px; font-weight: 700; position: relative; top: -9px; }
+  .divider span { background: #fff; padding: 0 10px; color: #94a3b8; font-size: 11px; font-weight: 700; position: relative; top: -8px; }
 
-  .input-group { display: flex; gap: 8px; }
-  input[type="text"] { flex: 1; padding: 13px; font-size: 20px; text-align: center; letter-spacing: 6px; font-weight: 700; border: 2px solid #cbd5e1; border-radius: 12px; outline: none; }
-  input[type="text"]:focus { border-color: #2563eb; }
-  .btn-join { padding: 0 22px; background: #2563eb; color: #fff; border: none; border-radius: 12px; font-size: 15px; font-weight: 600; cursor: pointer; }
+  /* Ô nhập code 4 số + Nút Kết nối (Hiển thị đầy đủ 100% trên điện thoại) */
+  .code-group { display: flex; gap: 8px; width: 100%; align-items: stretch; }
+  .code-input {
+    flex: 1; min-width: 0; width: 100%;
+    height: 48px; padding: 0 8px;
+    font-size: 20px; text-align: center; letter-spacing: 5px; font-weight: 700;
+    border: 2px solid #cbd5e1; border-radius: 12px; outline: none;
+  }
+  .code-input::placeholder { letter-spacing: 0px; font-size: 14px; font-weight: 500; color: #94a3b8; }
+  .code-input:focus { border-color: #2563eb; }
+  .btn-join {
+    height: 48px; padding: 0 16px;
+    background: #2563eb; color: #fff; border: none; border-radius: 12px;
+    font-size: 15px; font-weight: 600; cursor: pointer;
+    white-space: nowrap; flex-shrink: 0;
+  }
+  .btn-join:hover { background: #1d4ed8; }
 
-  /* Giao diện Phòng Chat & Truyền File Trực Tiếp */
+  /* Giao diện Phòng Chat */
   .room-screen { display: none; text-align: left; }
   .room-header { display: flex; justify-content: space-between; align-items: center; background: #eff6ff; padding: 10px 14px; border-radius: 12px; margin-bottom: 12px; border: 1px solid #bfdbfe; }
-  .room-code-badge { font-size: 18px; font-weight: 800; color: #1d4ed8; letter-spacing: 3px; }
-  .btn-leave { background: #ef4444; color: #fff; border: none; padding: 6px 12px; border-radius: 8px; font-size: 12px; font-weight: 600; cursor: pointer; }
+  .room-code-badge { font-size: 20px; font-weight: 800; color: #1d4ed8; letter-spacing: 4px; }
+  .btn-leave { background: #ef4444; color: #fff; border: none; padding: 7px 12px; border-radius: 8px; font-size: 12px; font-weight: 600; cursor: pointer; white-space: nowrap; }
 
-  .chat-box { height: 260px; overflow-y: auto; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 14px; padding: 12px; display: flex; flex-direction: column; gap: 10px; margin-bottom: 10px; }
+  .chat-box { height: 240px; overflow-y: auto; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 14px; padding: 12px; display: flex; flex-direction: column; gap: 10px; margin-bottom: 10px; }
   .msg { max-width: 82%; padding: 9px 13px; border-radius: 14px; font-size: 14px; line-height: 1.4; word-break: break-word; }
   .msg.mine { align-self: flex-end; background: #2563eb; color: #fff; border-bottom-right-radius: 4px; }
   .msg.theirs { align-self: flex-start; background: #e2e8f0; color: #1e293b; border-bottom-left-radius: 4px; }
   .file-card { background: rgba(255,255,255,0.18); padding: 8px; border-radius: 8px; margin-top: 4px; }
   .msg.theirs .file-card { background: #fff; border: 1px solid #cbd5e1; }
-  .dl-btn { display: inline-block; margin-top: 6px; padding: 5px 10px; background: #16a34a; color: #fff; text-decoration: none; border-radius: 6px; font-size: 12px; font-weight: 600; }
+  .dl-btn { display: inline-block; margin-top: 6px; padding: 6px 12px; background: #16a34a; color: #fff; text-decoration: none; border-radius: 6px; font-size: 12px; font-weight: 600; }
 
   .progress-bar-bg { width: 100%; height: 6px; background: #e2e8f0; border-radius: 99px; overflow: hidden; margin-bottom: 8px; display: none; }
   .progress-bar-fill { height: 100%; width: 0%; background: #2563eb; transition: width 0.15s; }
 
-  .chat-controls { display: flex; gap: 6px; align-items: center; }
-  .btn-attach { width: 42px; height: 42px; border-radius: 12px; border: 1px solid #cbd5e1; background: #f8fafc; font-size: 20px; cursor: pointer; display: flex; justify-content: center; align-items: center; }
-  .chat-input { flex: 1; padding: 11px 14px; border: 1px solid #cbd5e1; border-radius: 12px; font-size: 14px; outline: none; }
+  .chat-controls { display: flex; gap: 6px; align-items: center; width: 100%; }
+  .btn-attach { width: 42px; height: 42px; border-radius: 12px; border: 1px solid #cbd5e1; background: #f8fafc; font-size: 19px; cursor: pointer; display: flex; justify-content: center; align-items: center; flex-shrink: 0; padding: 0; }
+  .chat-input { flex: 1; min-width: 0; height: 42px; padding: 0 12px; border: 1px solid #cbd5e1; border-radius: 12px; font-size: 14px; letter-spacing: normal; text-align: left; font-weight: 400; outline: none; }
   .chat-input:focus { border-color: #2563eb; }
-  .btn-send { padding: 0 16px; height: 42px; background: #2563eb; color: #fff; border: none; border-radius: 12px; font-weight: 600; cursor: pointer; }
+  .btn-send { padding: 0 14px; height: 42px; background: #2563eb; color: #fff; border: none; border-radius: 12px; font-size: 14px; font-weight: 600; cursor: pointer; white-space: nowrap; flex-shrink: 0; }
   .note { font-size: 11px; color: #64748b; text-align: center; margin-top: 8px; }
 </style>
 </head>
 <body>
 <div class="card">
-  <!-- Ảnh con gà trống oai vệ -->
+  <!-- Huy hiệu Gà Trống Oai Vệ -->
   <div class="rooster-wrap">
-    <img class="rooster-img" src="https://unsplash.com" alt="Gà trống oai vệ">
+    <div class="rooster-badge">
+      <svg width="84" height="84" viewBox="0 0 128 128" xmlns="http://w3.org">
+        <path d="M46 76 C18 68, 12 32, 34 18 C25 36, 30 55, 49 68 Z" fill="#065f46"/>
+        <path d="M43 80 C12 78, 6 46, 24 30 C19 48, 27 64, 46 73 Z" fill="#047857"/>
+        <path d="M47 84 C18 90, 14 66, 28 50 C25 65, 34 76, 51 80 Z" fill="#1d4ed8"/>
+        <path d="M62 94 L59 114 M59 114 L51 118 M59 114 L67 118" stroke="#b45309" stroke-width="4" stroke-linecap="round"/>
+        <path d="M75 94 L78 114 M78 114 L71 118 M78 114 L86 118" stroke="#b45309" stroke-width="4" stroke-linecap="round"/>
+        <path d="M44 74 C44 50, 66 44, 76 26 C83 15, 96 17, 98 29 C100 43, 94 58, 91 74 C88 92, 66 99, 51 92 C43 88, 42 82, 44 74 Z" fill="#c2410c"/>
+        <path d="M76 26 C83 15, 96 17, 98 29 C99 39, 93 49, 86 54 L80 47 L75 54 L71 45 Z" fill="#facc15"/>
+        <path d="M53 66 C65 56, 83 61, 80 77 C78 88, 58 88, 51 77 Z" fill="#991b1b"/>
+        <path d="M77 18 C75 7, 81 5, 85 12 C87 3, 94 4, 93 13 C98 7, 103 13, 97 20 Z" fill="#dc2626"/>
+        <path d="M96 32 C101 37, 98 45, 92 43 C90 40, 91 34, 96 32 Z" fill="#dc2626"/>
+        <polygon points="98,24 113,27 98,32" fill="#f59e0b"/>
+        <circle cx="90" cy="24" r="3" fill="#0f172a"/>
+        <circle cx="91" cy="23" r="1" fill="#ffffff"/>
+      </svg>
+    </div>
   </div>
 
   <!-- Dòng chữ chạy nhiều màu -->
@@ -114,8 +150,8 @@ HTML = '''
 
     <div class="divider"><span>ĐÃ CÓ MÃ 4 SỐ? NHẬP ĐỂ KẾT NỐI</span></div>
 
-    <div class="input-group">
-      <input type="text" id="codeInput" maxlength="4" inputmode="numeric" placeholder="Nhập code">
+    <div class="code-group">
+      <input type="text" class="code-input" id="codeInput" maxlength="4" inputmode="numeric" placeholder="Nhập 4 số">
       <button class="btn-join" onclick="joinRoom()">Kết nối</button>
     </div>
   </div>
@@ -336,7 +372,7 @@ def download(code, msg_id):
         for m in rooms_db[code]['messages']:
             if m['id'] == msg_id and m['type'] == 'file' and os.path.exists(m['path']):
                 rooms_db[code]['last_active'] = time.time()
-                return send_file(m['path'], as_attachment=True, download_name=m['filename'])
+                return send_file(m['path'], as_attachment=True, download_name=filename)
     return "File không tồn tại hoặc đã bị xóa!", 404
 
 @app.route('/close_room/<code>', methods=['POST'])
