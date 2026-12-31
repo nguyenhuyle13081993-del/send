@@ -112,7 +112,15 @@ HTML = '''
 </head>
 <body>
 <div class="card">
-  <!-- Huy hiệu Gà Trống Oai Vệ -->
+  <div style="text-align: center; margin-bottom: 10px;">
+  <svg width="56" height="56" viewBox="0 0 24 24" fill="none" stroke="#2563eb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="margin: 0 auto 6px; display: block;">
+    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+    <polyline points="17 8 12 3 7 8"></polyline>
+    <line x1="12" y1="3" x2="12" y2="15"></line>
+  </svg>
+  <div style="font-size: 16px; font-weight: bold; color: #1e293b;">Gửi tất cả file</div>
+</div>
+
   <div class="rooster-wrap">
     <div class="rooster-badge">
       <svg width="84" height="84" viewBox="0 0 128 128" xmlns="http://w3.org">
