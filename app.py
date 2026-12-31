@@ -4,18 +4,17 @@ from flask import Flask, request, jsonify, send_file, render_template_string
 app = Flask(__name__)
 UPLOAD_FOLDER = '/tmp/uploads'
 os.makedirs(UPLOAD_FOLDER, exist_ok=True)
-items_db = {}
+rooms_db = {}
 
 def cleanup_loop():
     while True:
         now = time.time()
-        for code in list(items_db.keys()):
-            if now - items_db[code]['time'] > 600:
-                if items_db[code]['type'] == 'file':
-                    path = items_db[code]['path']
-                    if os.path.exists(path):
-                        os.remove(path)
-                del items_db[code]
+        for code in list(rooms_db.keys()):
+            if now - rooms_db[code]['last_active'] > 600: # Tự xóa phòng sau 10 phút không hoạt động
+                for msg in rooms_db[code]['messages']:
+                    if msg['type'] == 'file' and os.path.exists(msg['path']):
+                        os.remove(msg['path'])
+                del rooms_db[code]
         time.sleep(15)
 
 threading.Thread(target=cleanup_loop, daemon=True).start()
@@ -29,15 +28,15 @@ HTML = '''
 <title>Send Flash - Nguyễn Huy Lê</title>
 <style>
   * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
-  body { background: #f1f5f9; display: flex; justify-content: center; align-items: center; min-height: 100vh; margin: 0; padding: 16px; }
-  .card { background: #fff; width: 100%; max-width: 430px; border-radius: 22px; padding: 24px; box-shadow: 0 12px 32px rgba(0,0,0,0.08); text-align: center; overflow: hidden; }
+  body { background: #f1f5f9; display: flex; justify-content: center; align-items: center; min-height: 100vh; margin: 0; padding: 14px; }
+  .card { background: #fff; width: 100%; max-width: 440px; border-radius: 22px; padding: 22px; box-shadow: 0 12px 32px rgba(0,0,0,0.08); text-align: center; overflow: hidden; }
   
-  /* Logo Gà Trống */
-  .rooster-wrap { margin-bottom: 10px; }
-  .rooster-svg { width: 82px; height: 82px; filter: drop-shadow(0 4px 6px rgba(234, 88, 12, 0.25)); }
+  /* Ảnh Gà Trống Oai Vệ */
+  .rooster-wrap { margin-bottom: 12px; display: flex; justify-content: center; }
+  .rooster-img { width: 105px; height: 105px; object-fit: cover; border-radius: 50%; border: 3px solid #f59e0b; box-shadow: 0 6px 16px rgba(245, 158, 11, 0.35); }
 
   /* Chữ chạy nhiều màu */
-  .marquee-wrap { background: #0f172a; padding: 10px 0; border-radius: 12px; margin-bottom: 18px; overflow: hidden; white-space: nowrap; box-shadow: inset 0 2px 6px rgba(0,0,0,0.3); }
+  .marquee-wrap { background: #0f172a; padding: 9px 0; border-radius: 12px; margin-bottom: 18px; overflow: hidden; white-space: nowrap; box-shadow: inset 0 2px 6px rgba(0,0,0,0.3); }
   .marquee-text {
     display: inline-block; padding-left: 100%; font-weight: 800; font-size: 16px; letter-spacing: 0.5px;
     background: linear-gradient(90deg, #ff3b30, #ff9500, #ffcc00, #34c759, #00c7be, #007aff, #af52de, #ff2d55);
@@ -49,79 +48,53 @@ HTML = '''
   @keyframes marquee { 0% { transform: translate(0, 0); } 100% { transform: translate(-100%, 0); } }
   @keyframes rainbow { 0% { background-position: 0% center; } 100% { background-position: 200% center; } }
 
-  /* Tabs chuyển chế độ */
-  .tabs { display: flex; background: #e2e8f0; border-radius: 12px; padding: 4px; margin-bottom: 16px; }
-  .tab { flex: 1; padding: 9px; border-radius: 9px; font-size: 14px; font-weight: 600; color: #475569; cursor: pointer; transition: 0.2s; }
-  .tab.active { background: #fff; color: #2563eb; box-shadow: 0 2px 6px rgba(0,0,0,0.06); }
-
-  /* Ô chọn file */
-  .upload-box { border: 2px dashed #94a3b8; border-radius: 16px; height: 155px; display: flex; flex-direction: column; justify-content: center; align-items: center; cursor: pointer; transition: 0.2s; background: #f8fafc; }
+  /* Màn hình chính trước khi kết nối */
+  .upload-box { border: 2px dashed #94a3b8; border-radius: 16px; height: 150px; display: flex; flex-direction: column; justify-content: center; align-items: center; cursor: pointer; transition: 0.2s; background: #f8fafc; }
   .upload-box:hover { border-color: #2563eb; background: #eff6ff; }
   .plus { font-size: 52px; color: #2563eb; line-height: 1; font-weight: 300; }
-  .upload-text { margin-top: 8px; font-size: 14px; color: #64748b; padding: 0 12px; }
+  .upload-text { margin-top: 6px; font-size: 14px; color: #64748b; padding: 0 12px; }
 
-  /* Thanh tiến trình % */
-  .progress-wrap { display: none; margin-top: 14px; }
-  .progress-bar-bg { width: 100%; height: 12px; background: #e2e8f0; border-radius: 99px; overflow: hidden; }
-  .progress-bar-fill { height: 100%; width: 0%; background: linear-gradient(90deg, #2563eb, #06b6d4); transition: width 0.15s; }
-  .progress-label { font-size: 13px; font-weight: 700; color: #1d4ed8; margin-top: 6px; }
+  .btn-create-room { width: 100%; margin-top: 12px; padding: 12px; background: #0f172a; color: #fff; border: none; border-radius: 12px; font-size: 14px; font-weight: 600; cursor: pointer; }
+  .btn-create-room:hover { background: #1e293b; }
 
-  /* Khung nhập văn bản */
-  .text-send-box { display: none; }
-  textarea { width: 100%; height: 115px; padding: 12px; border: 2px solid #cbd5e1; border-radius: 12px; font-size: 14px; resize: none; outline: none; }
-  textarea:focus { border-color: #2563eb; }
-  .btn-send-text { width: 100%; margin-top: 10px; padding: 12px; background: #2563eb; color: #fff; border: none; border-radius: 12px; font-size: 15px; font-weight: 600; cursor: pointer; }
-
-  /* Hiển thị mã code */
-  .code-display { margin-top: 16px; padding: 14px; background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 14px; display: none; }
-  .code-num { font-size: 38px; font-weight: 800; letter-spacing: 8px; color: #1d4ed8; margin: 4px 0; }
-
-  .divider { margin: 22px 0; border-top: 1px solid #e2e8f0; position: relative; }
+  .divider { margin: 20px 0; border-top: 1px solid #e2e8f0; position: relative; }
   .divider span { background: #fff; padding: 0 12px; color: #94a3b8; font-size: 12px; font-weight: 700; position: relative; top: -9px; }
 
-  /* Ô nhập code nhận */
   .input-group { display: flex; gap: 8px; }
   input[type="text"] { flex: 1; padding: 13px; font-size: 20px; text-align: center; letter-spacing: 6px; font-weight: 700; border: 2px solid #cbd5e1; border-radius: 12px; outline: none; }
   input[type="text"]:focus { border-color: #2563eb; }
-  .btn-find { padding: 0 22px; background: #2563eb; color: #fff; border: none; border-radius: 12px; font-size: 15px; font-weight: 600; cursor: pointer; }
-  .btn-find:hover { background: #1d4ed8; }
+  .btn-join { padding: 0 22px; background: #2563eb; color: #fff; border: none; border-radius: 12px; font-size: 15px; font-weight: 600; cursor: pointer; }
 
-  /* Kết quả nhận */
-  .result-box { margin-top: 16px; padding: 14px; background: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 14px; display: none; text-align: left; }
-  .file-name { font-size: 14px; font-weight: 600; color: #166534; word-break: break-all; margin-bottom: 10px; text-align: center; }
-  .received-text { background: #fff; border: 1px solid #86efac; padding: 10px; border-radius: 10px; font-size: 14px; color: #1e293b; white-space: pre-wrap; word-break: break-word; max-height: 150px; overflow-y: auto; margin-bottom: 10px; }
-  .btn-action { display: block; width: 100%; padding: 12px; background: #16a34a; color: #fff; text-align: center; text-decoration: none; border: none; border-radius: 10px; font-weight: 600; font-size: 15px; cursor: pointer; }
-  .note { font-size: 12px; color: #64748b; margin-top: 8px; text-align: center; }
+  /* Giao diện Phòng Chat & Truyền File Trực Tiếp */
+  .room-screen { display: none; text-align: left; }
+  .room-header { display: flex; justify-content: space-between; align-items: center; background: #eff6ff; padding: 10px 14px; border-radius: 12px; margin-bottom: 12px; border: 1px solid #bfdbfe; }
+  .room-code-badge { font-size: 18px; font-weight: 800; color: #1d4ed8; letter-spacing: 3px; }
+  .btn-leave { background: #ef4444; color: #fff; border: none; padding: 6px 12px; border-radius: 8px; font-size: 12px; font-weight: 600; cursor: pointer; }
+
+  .chat-box { height: 260px; overflow-y: auto; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 14px; padding: 12px; display: flex; flex-direction: column; gap: 10px; margin-bottom: 10px; }
+  .msg { max-width: 82%; padding: 9px 13px; border-radius: 14px; font-size: 14px; line-height: 1.4; word-break: break-word; }
+  .msg.mine { align-self: flex-end; background: #2563eb; color: #fff; border-bottom-right-radius: 4px; }
+  .msg.theirs { align-self: flex-start; background: #e2e8f0; color: #1e293b; border-bottom-left-radius: 4px; }
+  .file-card { background: rgba(255,255,255,0.18); padding: 8px; border-radius: 8px; margin-top: 4px; }
+  .msg.theirs .file-card { background: #fff; border: 1px solid #cbd5e1; }
+  .dl-btn { display: inline-block; margin-top: 6px; padding: 5px 10px; background: #16a34a; color: #fff; text-decoration: none; border-radius: 6px; font-size: 12px; font-weight: 600; }
+
+  .progress-bar-bg { width: 100%; height: 6px; background: #e2e8f0; border-radius: 99px; overflow: hidden; margin-bottom: 8px; display: none; }
+  .progress-bar-fill { height: 100%; width: 0%; background: #2563eb; transition: width 0.15s; }
+
+  .chat-controls { display: flex; gap: 6px; align-items: center; }
+  .btn-attach { width: 42px; height: 42px; border-radius: 12px; border: 1px solid #cbd5e1; background: #f8fafc; font-size: 20px; cursor: pointer; display: flex; justify-content: center; align-items: center; }
+  .chat-input { flex: 1; padding: 11px 14px; border: 1px solid #cbd5e1; border-radius: 12px; font-size: 14px; outline: none; }
+  .chat-input:focus { border-color: #2563eb; }
+  .btn-send { padding: 0 16px; height: 42px; background: #2563eb; color: #fff; border: none; border-radius: 12px; font-weight: 600; cursor: pointer; }
+  .note { font-size: 11px; color: #64748b; text-align: center; margin-top: 8px; }
 </style>
 </head>
 <body>
 <div class="card">
-  <!-- Hình con gà trống rực rỡ -->
+  <!-- Ảnh con gà trống oai vệ -->
   <div class="rooster-wrap">
-    <svg class="rooster-svg" viewBox="0 0 120 120" xmlns="http://w3.org">
-      <!-- Đuôi gà nhiều màu -->
-      <path d="M40 75 C15 65, 10 35, 30 25 C22 42, 28 58, 45 68 Z" fill="#16a34a"/>
-      <path d="M38 78 C10 75, 5 50, 20 38 C16 54, 24 66, 42 72 Z" fill="#0284c7"/>
-      <path d="M42 82 C15 88, 12 68, 24 55 C22 68, 30 76, 46 78 Z" fill="#7c3aed"/>
-      <!-- Chân gà -->
-      <path d="M58 92 L55 110 M55 110 L48 113 M55 110 L62 113" stroke="#f59e0b" stroke-width="3.5" stroke-linecap="round"/>
-      <path d="M70 92 L72 110 M72 110 L66 113 M72 110 L79 113" stroke="#f59e0b" stroke-width="3.5" stroke-linecap="round"/>
-      <!-- Thân & cổ gà -->
-      <path d="M40 72 C40 52, 62 48, 72 34 C78 24, 90 25, 92 36 C94 48, 86 60, 84 74 C82 90, 62 96, 48 90 C40 86, 38 80, 40 72 Z" fill="#ea580c"/>
-      <!-- Lông cổ vàng rực -->
-      <path d="M72 34 C78 24, 90 25, 92 36 C93 44, 88 52, 82 56 L76 50 L72 56 L68 48 Z" fill="#facc15"/>
-      <!-- Cánh gà -->
-      <path d="M50 66 C60 58, 76 62, 74 76 C72 86, 54 86, 48 76 Z" fill="#dc2626"/>
-      <!-- Mào gà đỏ chót -->
-      <path d="M74 26 C72 16, 78 14, 81 20 C83 12, 90 13, 89 21 C94 16, 98 21, 92 27 Z" fill="#ef4444"/>
-      <!-- Tích gà dưới mỏ -->
-      <path d="M90 38 C94 42, 92 49, 87 47 C85 45, 86 40, 90 38 Z" fill="#ef4444"/>
-      <!-- Mỏ gà -->
-      <polygon points="92,31 105,34 92,38" fill="#f59e0b"/>
-      <!-- Mắt gà -->
-      <circle cx="85" cy="31" r="2.5" fill="#0f172a"/>
-      <circle cx="85.8" cy="30.2" r="0.8" fill="#fff"/>
-    </svg>
+    <img class="rooster-img" src="https://unsplash.com" alt="Gà trống oai vệ">
   </div>
 
   <!-- Dòng chữ chạy nhiều màu -->
@@ -129,232 +102,251 @@ HTML = '''
     <div class="marquee-text">✨ Nguyễn Huy Lê xin chào các bạn! ✨</div>
   </div>
 
-  <!-- Tab chọn gửi File hoặc gửi Văn bản -->
-  <div class="tabs">
-    <div class="tab active" id="tabFile" onclick="switchTab('file')">📁 Gửi File</div>
-    <div class="tab" id="tabText" onclick="switchTab('text')">📝 Gửi Văn Bản</div>
-  </div>
-
-  <!-- Khu vực Gửi File -->
-  <div id="fileSection">
-    <div class="upload-box" onclick="document.getElementById('fileInput').click()">
+  <!-- MÀN HÌNH 1: CHỌN FILE HOẶC NHẬP MÃ -->
+  <div id="homeScreen">
+    <div class="upload-box" onclick="document.getElementById('firstFileInput').click()">
       <div class="plus">+</div>
-      <div class="upload-text" id="uploadStatus">Bấm vào ô vuông để chọn file</div>
-      <input type="file" id="fileInput" style="display:none" onchange="uploadFile()">
+      <div class="upload-text">Bấm vào ô vuông để chọn file & tạo mã 4 số</div>
+      <input type="file" id="firstFileInput" style="display:none" onchange="createRoomWithFile()">
     </div>
-    <div class="progress-wrap" id="progressWrap">
-      <div class="progress-bar-bg"><div class="progress-bar-fill" id="progressFill"></div></div>
-      <div class="progress-label" id="progressLabel">Đang tải lên: 0%</div>
+
+    <button class="btn-create-room" onclick="createEmptyRoom()">💬 Hoặc tạo mã 4 số để nhắn tin ngay</button>
+
+    <div class="divider"><span>ĐÃ CÓ MÃ 4 SỐ? NHẬP ĐỂ KẾT NỐI</span></div>
+
+    <div class="input-group">
+      <input type="text" id="codeInput" maxlength="4" inputmode="numeric" placeholder="Nhập code">
+      <button class="btn-join" onclick="joinRoom()">Kết nối</button>
     </div>
   </div>
 
-  <!-- Khu vực Gửi Văn Bản -->
-  <div class="text-send-box" id="textSection">
-    <textarea id="textInput" placeholder="Dán tin nhắn, link, mật khẩu hoặc đoạn lệnh cần gửi vào đây..."></textarea>
-    <button class="btn-send-text" onclick="uploadText()">Tạo mã 4 số gửi tin nhắn</button>
-  </div>
+  <!-- MÀN HÌNH 2: PHÒNG CHAT & GỬI FILE TRỰC TIẾP -->
+  <div class="room-screen" id="roomScreen">
+    <div class="room-header">
+      <div>
+        <div style="font-size:11px; color:#475569;">MÃ KẾT NỐI PHÒNG:</div>
+        <div class="room-code-badge" id="activeRoomCode">----</div>
+      </div>
+      <button class="btn-leave" onclick="destroyRoom()">Thoát & Xóa</button>
+    </div>
 
-  <!-- Hiển thị mã 4 số -->
-  <div class="code-display" id="codeDisplay">
-    <div style="font-size:13px; color:#475569;">Mã nhận của bạn:</div>
-    <div class="code-num" id="generatedCode">----</div>
-    <div class="note">Tự động xóa sau khi nhận hoặc sau 10 phút</div>
-  </div>
+    <div class="chat-box" id="chatBox"></div>
 
-  <div class="divider"><span>NHẬP CODE ĐỂ NHẬN</span></div>
+    <div class="progress-bar-bg" id="progBg"><div class="progress-bar-fill" id="progFill"></div></div>
 
-  <!-- Nhập code 4 số -->
-  <div class="input-group">
-    <input type="text" id="codeInput" maxlength="4" inputmode="numeric" placeholder="Nhập code">
-    <button class="btn-find" onclick="checkCode()">Tìm</button>
-  </div>
-
-  <!-- Kết quả tải file hoặc copy chữ -->
-  <div class="result-box" id="resultBox">
-    <div class="file-name" id="foundFileName"></div>
-    <div class="received-text" id="receivedText" style="display:none;"></div>
-    <a href="#" id="downloadLink" class="btn-action" onclick="afterDownload()">Tải file xuống</a>
-    <button id="copyTextBtn" class="btn-action" style="display:none;" onclick="copyReceivedText()">📋 Sao chép văn bản</button>
-    <div class="note">Dữ liệu sẽ tự hủy ngay sau khi bạn nhận</div>
+    <div class="chat-controls">
+      <button class="btn-attach" title="Gửi thêm file" onclick="document.getElementById('chatFileInput').click()">📎</button>
+      <input type="file" id="chatFileInput" style="display:none" onchange="sendFileInRoom()">
+      <input type="text" class="chat-input" id="msgInput" placeholder="Nhập tin nhắn..." onkeypress="if(event.key==='Enter') sendTextInRoom()">
+      <button class="btn-send" onclick="sendTextInRoom()">Gửi</button>
+    </div>
+    <div class="note">Tin nhắn & file tự động xóa vĩnh viễn sau 10 phút</div>
   </div>
 </div>
 
 <script>
-function switchTab(mode) {
-  document.getElementById('tabFile').classList.toggle('active', mode === 'file');
-  document.getElementById('tabText').classList.toggle('active', mode === 'text');
-  document.getElementById('fileSection').style.display = mode === 'file' ? 'block' : 'none';
-  document.getElementById('textSection').style.display = mode === 'text' ? 'block' : 'none';
-  document.getElementById('codeDisplay').style.display = 'none';
+let currentCode = null;
+let mySenderId = Math.random().toString(36).substring(2, 9);
+let pollTimer = null;
+let renderedCount = 0;
+
+async function createEmptyRoom() {
+  const res = await fetch('/create_room', { method: 'POST' });
+  const data = await res.json();
+  enterRoom(data.code);
 }
 
-function uploadFile() {
-  const input = document.getElementById('fileInput');
+async function createRoomWithFile() {
+  const input = document.getElementById('firstFileInput');
   if (!input.files.length) return;
-  const file = input.files[0];
-  const status = document.getElementById('uploadStatus');
-  const progWrap = document.getElementById('progressWrap');
-  const progFill = document.getElementById('progressFill');
-  const progLabel = document.getElementById('progressLabel');
+  const res = await fetch('/create_room', { method: 'POST' });
+  const data = await res.json();
+  enterRoom(data.code);
+  uploadFileToRoom(input.files[0]);
+}
 
-  status.innerText = 'Đang tải: ' + file.name;
-  progWrap.style.display = 'block';
+async function joinRoom() {
+  const code = document.getElementById('codeInput').value.trim();
+  if (code.length !== 4) { alert('Vui lòng nhập đủ 4 số!'); return; }
+  const res = await fetch('/room_status/' + code);
+  const data = await res.json();
+  if (data.exists) {
+    enterRoom(code);
+  } else {
+    alert('Mã 4 số không tồn tại hoặc phòng đã tự hủy!');
+  }
+}
+
+function enterRoom(code) {
+  currentCode = code;
+  renderedCount = 0;
+  document.getElementById('homeScreen').style.display = 'none';
+  document.getElementById('roomScreen').style.display = 'block';
+  document.getElementById('activeRoomCode').innerText = code;
+  document.getElementById('chatBox').innerHTML = '';
+  fetchMessages();
+  pollTimer = setInterval(fetchMessages, 2000);
+}
+
+async function fetchMessages() {
+  if (!currentCode) return;
+  try {
+    const res = await fetch('/room_status/' + currentCode);
+    const data = await res.json();
+    if (!data.exists) {
+      clearInterval(pollTimer);
+      alert('Phòng đã hết hạn hoặc bị đóng!');
+      location.reload();
+      return;
+    }
+    const msgs = data.messages;
+    if (msgs.length > renderedCount) {
+      const box = document.getElementById('chatBox');
+      for (let i = renderedCount; i < msgs.length; i++) {
+        const m = msgs[i];
+        const div = document.createElement('div');
+        div.className = 'msg ' + (m.sender === mySenderId ? 'mine' : 'theirs');
+        if (m.type === 'text') {
+          div.innerText = m.text;
+        } else {
+          div.innerHTML = `<div>📄 <b>${m.filename}</b></div>
+            <div class="file-card"><a class="dl-btn" href="/download/${currentCode}/${m.id}">⬇️ Tải file về</a></div>`;
+        }
+        box.appendChild(div);
+      }
+      renderedCount = msgs.length;
+      box.scrollTop = box.scrollHeight;
+    }
+  } catch (e) {}
+}
+
+async function sendTextInRoom() {
+  const input = document.getElementById('msgInput');
+  const text = input.value.trim();
+  if (!text || !currentCode) return;
+  input.value = '';
+  await fetch('/send_text/' + currentCode, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text: text, sender: mySenderId })
+  });
+  fetchMessages();
+}
+
+function sendFileInRoom() {
+  const input = document.getElementById('chatFileInput');
+  if (!input.files.length) return;
+  uploadFileToRoom(input.files[0]);
+  input.value = '';
+}
+
+function uploadFileToRoom(file) {
+  const progBg = document.getElementById('progBg');
+  const progFill = document.getElementById('progFill');
+  progBg.style.display = 'block';
   progFill.style.width = '0%';
-  progLabel.innerText = 'Đang tải lên: 0%';
 
   const formData = new FormData();
   formData.append('file', file);
+  formData.append('sender', mySenderId);
 
   const xhr = new XMLHttpRequest();
-  xhr.open('POST', '/upload_file', true);
-
-  xhr.upload.onprogress = function(e) {
-    if (e.lengthComputable) {
-      const percent = Math.round((e.loaded / e.total) * 100);
-      progFill.style.width = percent + '%';
-      progLabel.innerText = 'Đang tải lên: ' + percent + '%';
-    }
+  xhr.open('POST', '/send_file/' + currentCode, true);
+  xhr.upload.onprogress = (e) => {
+    if (e.lengthComputable) progFill.style.width = Math.round((e.loaded / e.total) * 100) + '%';
   };
-
-  xhr.onload = function() {
-    if (xhr.status === 200) {
-      const data = JSON.parse(xhr.responseText);
-      document.getElementById('generatedCode').innerText = data.code;
-      document.getElementById('codeDisplay').style.display = 'block';
-      status.innerText = 'Đã tải xong! Bấm + để gửi file khác';
-      progLabel.innerText = 'Hoàn tất 100%! ✅';
-    } else {
-      status.innerText = 'Lỗi tải lên, vui lòng thử lại!';
-    }
+  xhr.onload = () => {
+    progBg.style.display = 'none';
+    fetchMessages();
   };
-
-  xhr.onerror = function() {
-    status.innerText = 'Lỗi kết nối mạng, thử lại!';
-  };
-
   xhr.send(formData);
 }
 
-async function uploadText() {
-  const text = document.getElementById('textInput').value.trim();
-  if (!text) { alert('Bạn chưa nhập nội dung văn bản!'); return; }
-  const res = await fetch('/upload_text', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ text: text })
-  });
-  const data = await res.json();
-  if (data.code) {
-    document.getElementById('generatedCode').innerText = data.code;
-    document.getElementById('codeDisplay').style.display = 'block';
-    document.getElementById('textInput').value = '';
+async function destroyRoom() {
+  if (currentCode) {
+    await fetch('/close_room/' + currentCode, { method: 'POST' });
   }
-}
-
-async function checkCode() {
-  const code = document.getElementById('codeInput').value.trim();
-  if (code.length !== 4) { alert('Vui lòng nhập đủ 4 số!'); return; }
-  const res = await fetch('/check/' + code);
-  const data = await res.json();
-  const resBox = document.getElementById('resultBox');
-  const dlLink = document.getElementById('downloadLink');
-  const recText = document.getElementById('receivedText');
-  const copyBtn = document.getElementById('copyTextBtn');
-  const fName = document.getElementById('foundFileName');
-
-  if (data.exists) {
-    resBox.style.display = 'block';
-    if (data.type === 'file') {
-      fName.style.display = 'block';
-      fName.innerText = '📄 ' + data.filename;
-      dlLink.style.display = 'block';
-      dlLink.href = '/download/' + code;
-      recText.style.display = 'none';
-      copyBtn.style.display = 'none';
-    } else {
-      fName.style.display = 'none';
-      dlLink.style.display = 'none';
-      recText.style.display = 'block';
-      recText.innerText = data.text;
-      copyBtn.style.display = 'block';
-    }
-  } else {
-    resBox.style.display = 'none';
-    alert('Mã không tồn tại hoặc dữ liệu đã hết hạn!');
-  }
-}
-
-function afterDownload() {
-  setTimeout(() => {
-    document.getElementById('resultBox').style.display = 'none';
-    document.getElementById('codeInput').value = '';
-  }, 1500);
-}
-
-function copyReceivedText() {
-  const text = document.getElementById('receivedText').innerText;
-  navigator.clipboard.writeText(text);
-  alert('Đã sao chép văn bản vào bộ nhớ tạm!');
-  document.getElementById('resultBox').style.display = 'none';
-  document.getElementById('codeInput').value = '';
+  clearInterval(pollTimer);
+  location.reload();
 }
 </script>
 </body>
 </html>
 '''
 
-def gen_code():
-    while True:
-        code = ''.join(random.choices(string.digits, k=4))
-        if code not in items_db:
-            return code
-
 @app.route('/')
 def index():
     return render_template_string(HTML)
 
-@app.route('/upload_file', methods=['POST'])
-def upload_file():
+@app.route('/create_room', methods=['POST'])
+def create_room():
+    while True:
+        code = ''.join(random.choices(string.digits, k=4))
+        if code not in rooms_db:
+            break
+    rooms_db[code] = {'last_active': time.time(), 'messages': []}
+    return jsonify({'code': code})
+
+@app.route('/room_status/<code>')
+def room_status(code):
+    if code not in rooms_db:
+        return jsonify({'exists': False})
+    safe_msgs = []
+    for m in rooms_db[code]['messages']:
+        if m['type'] == 'text':
+            safe_msgs.append({'id': m['id'], 'type': 'text', 'text': m['text'], 'sender': m['sender']})
+        else:
+            safe_msgs.append({'id': m['id'], 'type': 'file', 'filename': m['filename'], 'sender': m['sender']})
+    return jsonify({'exists': True, 'messages': safe_msgs})
+
+@app.route('/send_text/<code>', methods=['POST'])
+def send_text(code):
+    if code not in rooms_db: return jsonify({'ok': False}), 404
+    data = request.json
+    rooms_db[code]['last_active'] = time.time()
+    rooms_db[code]['messages'].append({
+        'id': str(len(rooms_db[code]['messages'])),
+        'type': 'text',
+        'text': data.get('text', ''),
+        'sender': data.get('sender', '')
+    })
+    return jsonify({'ok': True})
+
+@app.route('/send_file/<code>', methods=['POST'])
+def send_file_route(code):
+    if code not in rooms_db: return jsonify({'ok': False}), 404
     f = request.files['file']
-    code = gen_code()
-    save_path = os.path.join(UPLOAD_FOLDER, f"{code}_{f.filename}")
+    sender = request.form.get('sender', '')
+    msg_id = str(len(rooms_db[code]['messages']))
+    save_path = os.path.join(UPLOAD_FOLDER, f"{code}_{msg_id}_{f.filename}")
     f.save(save_path)
-    items_db[code] = {'type': 'file', 'path': save_path, 'filename': f.filename, 'time': time.time()}
-    return jsonify({'code': code})
+    rooms_db[code]['last_active'] = time.time()
+    rooms_db[code]['messages'].append({
+        'id': msg_id,
+        'type': 'file',
+        'filename': f.filename,
+        'path': save_path,
+        'sender': sender
+    })
+    return jsonify({'ok': True})
 
-@app.route('/upload_text', methods=['POST'])
-def upload_text():
-    text = request.json.get('text', '')
-    code = gen_code()
-    items_db[code] = {'type': 'text', 'text': text, 'time': time.time()}
-    return jsonify({'code': code})
+@app.route('/download/<code>/<msg_id>')
+def download(code, msg_id):
+    if code in rooms_db:
+        for m in rooms_db[code]['messages']:
+            if m['id'] == msg_id and m['type'] == 'file' and os.path.exists(m['path']):
+                rooms_db[code]['last_active'] = time.time()
+                return send_file(m['path'], as_attachment=True, download_name=m['filename'])
+    return "File không tồn tại hoặc đã bị xóa!", 404
 
-@app.route('/check/<code>')
-def check(code):
-    if code not in items_db:
-        return jsonify({'exists': False})
-    item = items_db[code]
-    if item['type'] == 'file':
-        if os.path.exists(item['path']):
-            return jsonify({'exists': True, 'type': 'file', 'filename': item['filename']})
-        return jsonify({'exists': False})
-    else:
-        text = item['text']
-        del items_db[code] # Tự xóa văn bản ngay sau khi người nhận mở xem
-        return jsonify({'exists': True, 'type': 'text', 'text': text})
-
-@app.route('/download/<code>')
-def download(code):
-    if code in items_db and items_db[code]['type'] == 'file' and os.path.exists(items_db[code]['path']):
-        info = items_db.pop(code)
-        path, filename = info['path'], info['filename']
-        def remove_file():
-            time.sleep(5)
-            if os.path.exists(path):
-                os.remove(path)
-        threading.Thread(target=remove_file, daemon=True).start()
-        return send_file(path, as_attachment=True, download_name=filename)
-    return "File đã bị xóa hoặc hết hạn!", 404
+@app.route('/close_room/<code>', methods=['POST'])
+def close_room(code):
+    if code in rooms_db:
+        for m in rooms_db[code]['messages']:
+            if m['type'] == 'file' and os.path.exists(m['path']):
+                os.remove(m['path'])
+        del rooms_db[code]
+    return jsonify({'ok': True})
 
 if __name__ == '__main__':
     port = int(os.environ.get("PORT", 10000))
