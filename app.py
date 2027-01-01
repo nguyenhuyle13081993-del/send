@@ -49,7 +49,8 @@ HTML_TEMPLATE = """
             100% { color: #e11d48; text-shadow: 0 0 8px rgba(225,29,72,0.45); transform: scale(1); }
         }
 
-        h2 { text-align: center; color: #1e293b; margin: 8px 0 14px 0; font-size: 20px; }
+        h2 { text-align: center; color: #1e293b; margin: 8px 0 10px 0; font-size: 20px; }
+        .server-status { text-align: center; font-size: 12px; margin-bottom: 12px; font-weight: 600; }
         
         /* Khung dấu + chọn file */
         .plus-upload-box {
@@ -176,10 +177,11 @@ HTML_TEMPLATE = """
     </div>
 
     <h2>⚡ Truyền Dữ Liệu & Chat Nhóm (Tối đa 10 người)</h2>
+    <div id="server-status" class="server-status" style="color: #d97706;">⏳ Đang kết nối máy chủ...</div>
 
     <!-- Màn hình chính -->
     <div id="setup-screen">
-        <!-- Dùng thẻ label bọc input file để bấm trên mọi điện thoại/máy tính đều mở trình chọn file mượt 100% -->
+        <!-- Khung dấu + chọn file -->
         <label class="plus-upload-box" for="initial-file-input">
             <div class="plus-circle">+</div>
             <div style="font-size: 16px; font-weight: 700; color: #1e3a8a;">Bấm vào dấu + để chọn file gửi đi</div>
@@ -250,32 +252,39 @@ HTML_TEMPLATE = """
 </div>
 
 <script>
-    const socket = io();
+    const socket = io({
+        transports: ['websocket', 'polling']
+    });
+
     let roomCode = '';
     let myName = '';
     let memberCount = 1;
     let pendingFiles = [];
     let isSending = false;
 
+    socket.on('connect', () => {
+        const st = document.getElementById('server-status');
+        st.innerText = '🟢 Máy chủ đã sẵn sàng';
+        st.style.color = '#16a34a';
+    });
+
+    socket.on('disconnect', () => {
+        const st = document.getElementById('server-status');
+        st.innerText = '🔴 Mất kết nối máy chủ, đang thử nối lại...';
+        st.style.color = '#dc2626';
+    });
+
     // Khi bấm dấu + chọn file ở màn hình đầu
     function handleInitialFiles(fileList) {
         if (!fileList || fileList.length === 0) return;
         pendingFiles = Array.from(fileList);
         document.getElementById('queued-files-info').innerText = `Đang tạo mã 4 số cho ${pendingFiles.length} file...`;
-        if (!socket.connected) {
-            alert('Đang kết nối tới máy chủ, vui lòng thử lại sau 2 giây!');
-            return;
-        }
         socket.emit('create_room');
     }
 
     // Khi bấm nút Tạo Mã Nhắn Tin
     function createChatOnlyRoom() {
         pendingFiles = [];
-        if (!socket.connected) {
-            alert('Đang kết nối tới máy chủ, vui lòng thử lại sau 2 giây!');
-            return;
-        }
         socket.emit('create_room');
     }
 
@@ -485,7 +494,6 @@ def index():
 
 @socketio.on('create_room')
 def handle_create():
-    # Sinh mã ngẫu nhiên gồm 4 chữ số (từ 1000 đến 9999)
     code = str(random.randint(1000, 9999))
     while code in rooms:
         code = str(random.randint(1000, 9999))
