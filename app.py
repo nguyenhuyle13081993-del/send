@@ -1,14 +1,43 @@
 import os
 import random
-from flask import Flask, render_template_string, request
-from flask_socketio import SocketIO, join_room, emit
+import time
+import uuid
+import base64
+from flask import Flask, render_template_string, request, jsonify
 
 app = Flask(__name__)
 app.config['SECRET_KEY'] = 'nguyen-huy-le-group-2027'
-socketio = SocketIO(app, cors_allowed_origins="*", async_mode='threading', max_http_buffer_size=50 * 1024 * 1024)
 
 MAX_USERS = 10
+# Lưu trữ phòng trên RAM:
+# rooms[code] = {
+#   'members': {user_id: {'name': str, 'last_seen': float}},
+#   'counter': int,
+#   'events': [{'id': int, 'type': str, ...}],
+#   'event_seq': int,
+#   'files': {file_id: {'name': str, 'size': int, 'sender': str, 'chunks': {idx: b64}, 'total_chunks': int, 'ready': bool}}
+# }
 rooms = {}
+
+def cleanup_rooms():
+    now = time.time()
+    empty_codes = []
+    for code, r in list(rooms.items()):
+        # Xóa thành viên không hoạt động quá 25 giây
+        expired_users = [uid for uid, info in r['members'].items() if now - info['last_seen'] > 25]
+        for uid in expired_users:
+            left_name = r['members'].pop(uid)['name']
+            r['event_seq'] += 1
+            r['events'].append({
+                'id': r['event_seq'],
+                'type': 'sys',
+                'text': f'➖ {left_name} đã rời khỏi phòng.',
+                'count': len(r['members'])
+            })
+        if len(r['members']) == 0:
+            empty_codes.append(code)
+    for code in empty_codes:
+        rooms.pop(code, None)
 
 HTML_TEMPLATE = """
 <!DOCTYPE html>
@@ -17,9 +46,6 @@ HTML_TEMPLATE = """
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Chuyển Dữ Liệu & Chat Nhóm (Tối đa 10 người) - Nguyễn Huy Lê</title>
-    <!-- Tải Socket.IO từ CDN chính và tự động dự phòng CDN phụ nếu bị chặn -->
-    <script src="https://socket.io"
-            onerror="this.onerror=null;this.src='https://cloudflare.com';"></script>
     <style>
         body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #eef2f6; margin: 0; padding: 16px; display: flex; justify-content: center; }
         .container { background: white; width: 100%; max-width: 520px; border-radius: 14px; box-shadow: 0 6px 20px rgba(0,0,0,0.08); padding: 20px; }
@@ -51,8 +77,7 @@ HTML_TEMPLATE = """
             100% { color: #e11d48; text-shadow: 0 0 8px rgba(225,29,72,0.45); transform: scale(1); }
         }
 
-        h2 { text-align: center; color: #1e293b; margin: 8px 0 8px 0; font-size: 20px; }
-        .server-status { text-align: center; font-size: 13px; margin-bottom: 12px; font-weight: 700; }
+        h2 { text-align: center; color: #1e293b; margin: 8px 0 12px 0; font-size: 20px; }
         
         /* Khung dấu + chọn file */
         .plus-upload-box {
@@ -141,7 +166,7 @@ HTML_TEMPLATE = """
         .download-color { color: #16a34a; background: #dcfce7; }
         
         .bar-bg { width: 100%; height: 12px; background: #cbd5e1; border-radius: 6px; overflow: hidden; }
-        .bar-fill { height: 100%; width: 0%; transition: width 0.1s linear; }
+        .bar-fill { height: 100%; width: 0%; transition: width 0.15s linear; }
         .fill-up { background: linear-gradient(90deg, #3b82f6, #1d4ed8); }
         .fill-down { background: linear-gradient(90deg, #22c55e, #15803d); }
         .file-detail { font-size: 12px; color: #475569; margin-top: 5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -179,7 +204,6 @@ HTML_TEMPLATE = """
     </div>
 
     <h2>⚡ Truyền Dữ Liệu & Chat Nhóm (Tối đa 10 người)</h2>
-    <div id="server-status" class="server-status" style="color: #d97706;">⏳ Đang kết nối máy chủ...</div>
 
     <!-- Màn hình chính -->
     <div id="setup-screen">
@@ -194,14 +218,14 @@ HTML_TEMPLATE = """
 
         <!-- Ô ngay dưới: Tạo mã để nhắn tin -->
         <div class="box">
-            <button class="btn-chat-code" onclick="createChatOnlyRoom()">💬 Tạo Mã 4 Số Nhắn Tin Trực Tiếp</button>
+            <button class="btn-chat-code" id="btn-create-chat" onclick="createChatOnlyRoom()">💬 Tạo Mã 4 Số Nhắn Tin Trực Tiếp</button>
         </div>
 
         <!-- Ô nhập mã 4 số để nhận file / vào chat -->
         <div class="box">
             <p style="margin-top:0; font-size:14px; color:#475569; font-weight: 600;">Nhập Mã 4 Chữ Số Để Nhận File hoặc Vào Chat</p>
             <input type="tel" id="room-input" maxlength="4" placeholder="••••">
-            <button onclick="joinRoom()">Vào Phòng</button>
+            <button id="btn-join" onclick="joinRoom()">Vào Phòng</button>
         </div>
     </div>
 
@@ -254,154 +278,147 @@ HTML_TEMPLATE = """
 </div>
 
 <script>
-    let socket = null;
     let roomCode = '';
+    let userId = '';
     let myName = '';
     let memberCount = 1;
+    let lastEventId = 0;
     let pendingFiles = [];
-    let isSending = false;
+    let isUploading = false;
+    let downloadedFileIds = new Set();
+    let pollTimer = null;
 
-    function initSocket() {
-        if (typeof io === 'undefined') {
-            setTimeout(initSocket, 300);
-            return;
-        }
-        socket = io({
-            transports: ['polling', 'websocket']
-        });
-
-        socket.on('connect', () => {
-            const st = document.getElementById('server-status');
-            st.innerText = '🟢 Máy chủ đã sẵn sàng';
-            st.style.color = '#16a34a';
-        });
-
-        socket.on('disconnect', () => {
-            const st = document.getElementById('server-status');
-            st.innerText = '🔴 Mất kết nối máy chủ, đang nối lại...';
-            st.style.color = '#dc2626';
-        });
-
-        socket.on('room_joined_success', (data) => {
-            roomCode = data.room;
-            myName = data.your_name;
-            memberCount = data.count;
-
-            document.getElementById('setup-screen').style.display = 'none';
-            document.getElementById('workspace').style.display = 'block';
-            document.getElementById('active-room').innerText = roomCode;
-            updateMemberBadge(memberCount);
-
-            appendSysMsg(`Đã tạo/vào phòng mã ${roomCode} (${myName}).`);
-            if (pendingFiles.length > 0) {
-                const names = pendingFiles.map(f => f.name).join(', ');
-                appendSysMsg(`📦 Đã sẵn sàng ${pendingFiles.length} file (${names}). Bên kia chỉ cần nhập mã ${roomCode} là file tự động tải về!`);
-            }
-        });
-
-        socket.on('error_msg', (data) => alert(data.msg));
-
-        socket.on('room_update', (data) => {
-            memberCount = data.count;
-            updateMemberBadge(memberCount);
-            if (data.notice) {
-                appendSysMsg(data.notice);
-            }
-            if (memberCount >= 2 && pendingFiles.length > 0 && !isSending) {
-                processFileQueue();
-            }
-        });
-
-        socket.on('group_message', (data) => {
-            appendChat(data.text, 'peer', data.sender);
-        });
-
-        socket.on('group_file_meta', (meta) => {
-            incomingFileInfo = meta;
-            receivedBuffers = [];
-            receivedSize = 0;
-
-            document.getElementById('download-box').style.display = 'block';
-            document.getElementById('download-percent').innerText = '0%';
-            document.getElementById('download-bar').style.width = '0%';
-            document.getElementById('download-info').innerText = `Từ ${meta.sender}: ${meta.name} (${formatBytes(meta.size)})`;
-        });
-
-        socket.on('group_file_chunk', (data) => {
-            if (!incomingFileInfo) return;
-            const chunk = data instanceof ArrayBuffer ? data : new Uint8Array(data).buffer;
-            receivedBuffers.push(chunk);
-            receivedSize += chunk.byteLength;
-
-            const percent = Math.min(100, Math.round((receivedSize / incomingFileInfo.size) * 100));
-            document.getElementById('download-percent').innerText = `${percent}%`;
-            document.getElementById('download-bar').style.width = `${percent}%`;
-
-            if (receivedSize >= incomingFileInfo.size) {
-                const blob = new Blob(receivedBuffers);
-                const url = URL.createObjectURL(blob);
-                const a = document.createElement('a');
-                a.href = url;
-                a.download = incomingFileInfo.name;
-                document.body.appendChild(a);
-                a.click();
-                a.remove();
-
-                appendSysMsg(`⬇️ Đã tải xuống xong file "${incomingFileInfo.name}" từ ${incomingFileInfo.sender}`);
-                document.getElementById('download-info').innerText = `Hoàn tất 100%: ${incomingFileInfo.name}`;
-                receivedBuffers = [];
-                incomingFileInfo = null;
-            }
-        });
-    }
-
-    initSocket();
-
-    function handleInitialFiles(fileList) {
+    // 1. Khi bấm dấu + chọn file ở màn hình đầu
+    async function handleInitialFiles(fileList) {
         if (!fileList || fileList.length === 0) return;
-        if (!socket || !socket.connected) {
-            alert('Máy chủ đang khởi động, vui lòng đợi dòng trạng thái chuyển sang 🟢 Máy chủ đã sẵn sàng rồi thử lại!');
-            return;
-        }
         pendingFiles = Array.from(fileList);
-        document.getElementById('queued-files-info').innerText = `Đang tạo mã 4 số cho ${pendingFiles.length} file...`;
-        socket.emit('create_room');
+        document.getElementById('queued-files-info').innerText = `⏳ Đang tạo mã 4 số cho ${pendingFiles.length} file...`;
+        await createRoomRequest();
     }
 
-    function createChatOnlyRoom() {
-        if (!socket || !socket.connected) {
-            alert('Máy chủ đang khởi động, vui lòng đợi dòng trạng thái chuyển sang 🟢 Máy chủ đã sẵn sàng rồi thử lại!');
-            return;
-        }
+    // 2. Khi bấm nút Tạo Mã 4 Số Nhắn Tin
+    async function createChatOnlyRoom() {
         pendingFiles = [];
-        socket.emit('create_room');
+        const btn = document.getElementById('btn-create-chat');
+        btn.disabled = true;
+        btn.innerText = '⏳ Đang tạo mã 4 số...';
+        await createRoomRequest();
+        btn.disabled = false;
+        btn.innerText = '💬 Tạo Mã 4 Số Nhắn Tin Trực Tiếp';
     }
 
-    function joinRoom() {
-        if (!socket || !socket.connected) {
-            alert('Máy chủ đang khởi động, vui lòng đợi 🟢 Máy chủ đã sẵn sàng!');
-            return;
+    async function createRoomRequest() {
+        try {
+            const res = await fetch('/api/create', { method: 'POST' });
+            const data = await res.json();
+            if (data.error) {
+                alert(data.error);
+                return;
+            }
+            enterWorkspace(data);
+        } catch (err) {
+            alert('Lỗi kết nối tới máy chủ, vui lòng thử lại!');
         }
+    }
+
+    // 3. Khi nhập mã 4 số để vào phòng
+    async function joinRoom() {
         const code = document.getElementById('room-input').value.trim();
         if (code.length !== 4) return alert('Vui lòng nhập đủ 4 chữ số!');
-        socket.emit('join_room', { room: code });
+        const btn = document.getElementById('btn-join');
+        btn.disabled = true;
+        try {
+            const res = await fetch('/api/join', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ room: code })
+            });
+            const data = await res.json();
+            btn.disabled = false;
+            if (data.error) {
+                alert(data.error);
+                return;
+            }
+            enterWorkspace(data);
+        } catch (err) {
+            btn.disabled = false;
+            alert('Lỗi kết nối tới máy chủ!');
+        }
+    }
+
+    function enterWorkspace(data) {
+        roomCode = data.room;
+        userId = data.user_id;
+        myName = data.your_name;
+        memberCount = data.count;
+        lastEventId = data.last_event_id || 0;
+
+        document.getElementById('setup-screen').style.display = 'none';
+        document.getElementById('workspace').style.display = 'block';
+        document.getElementById('active-room').innerText = roomCode;
+        updateMemberBadge(memberCount);
+
+        appendSysMsg(`Bạn đã vào phòng mã ${roomCode} (${myName}). Đưa mã 4 số này cho tối đa 10 người cùng vào!`);
+
+        // Bắt đầu vòng lặp nhận tin nhắn & file mới
+        startPolling();
+
+        // Nếu có file vừa chọn ở màn hình ngoài, đẩy lên ngay lập tức để ai nhập mã 4 số là tải được luôn
+        if (pendingFiles.length > 0) {
+            processUploadQueue();
+        }
     }
 
     function updateMemberBadge(count) {
         document.getElementById('conn-mode').innerText = `● Nhóm: ${count}/10 người`;
     }
 
-    let incomingFileInfo = null;
-    let receivedBuffers = [];
-    let receivedSize = 0;
+    // Vòng lặp kiểm tra tin nhắn và file mới mỗi 1 giây
+    function startPolling() {
+        if (pollTimer) clearInterval(pollTimer);
+        pollTimer = setInterval(async () => {
+            if (!roomCode || !userId) return;
+            try {
+                const res = await fetch(`/api/poll?room=${roomCode}&user_id=${userId}&since=${lastEventId}`);
+                const data = await res.json();
+                if (data.error) return;
 
-    function sendMessage() {
+                if (data.count !== undefined) {
+                    updateMemberBadge(data.count);
+                }
+
+                if (data.events && data.events.length > 0) {
+                    for (const ev of data.events) {
+                        lastEventId = Math.max(lastEventId, ev.id);
+                        if (ev.type === 'sys') {
+                            appendSysMsg(ev.text);
+                        } else if (ev.type === 'chat' && ev.sender_id !== userId) {
+                            appendChat(ev.text, 'peer', ev.sender_name);
+                        } else if (ev.type === 'file_ready' && ev.sender_id !== userId) {
+                            if (!downloadedFileIds.has(ev.file_id)) {
+                                downloadedFileIds.add(ev.file_id);
+                                downloadFileFromServer(ev);
+                            }
+                        }
+                    }
+                }
+            } catch (e) {}
+        }, 1000);
+    }
+
+    // Gửi tin nhắn nhóm
+    async function sendMessage() {
         const input = document.getElementById('msg-input');
         const text = input.value.trim();
-        if (!text || !socket) return;
-        socket.emit('group_message', { room: roomCode, text: text });
-        appendChat(text, 'me', myName);
+        if (!text || !roomCode) return;
         input.value = '';
+        appendChat(text, 'me', myName);
+
+        await fetch('/api/message', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ room: roomCode, user_id: userId, text: text })
+        });
     }
 
     function appendChat(text, type, senderName) {
@@ -440,67 +457,153 @@ HTML_TEMPLATE = """
         return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i];
     }
 
+    // Thêm file khi đang ở trong phòng
     function enqueueAndSendFiles(fileList) {
         if (!fileList || fileList.length === 0) return;
         pendingFiles.push(...Array.from(fileList));
         document.getElementById('more-file-input').value = '';
-        if (memberCount < 2) {
-            appendSysMsg(`Đã chọn ${pendingFiles.length} file. Đang chờ người kia nhập mã ${roomCode} để bắt đầu đẩy file lên...`);
-        } else {
-            processFileQueue();
-        }
+        processUploadQueue();
     }
 
-    function processFileQueue() {
-        if (isSending || pendingFiles.length === 0) return;
+    function processUploadQueue() {
+        if (isUploading || pendingFiles.length === 0) return;
         const nextFile = pendingFiles.shift();
-        sendSingleFile(nextFile);
+        uploadSingleFile(nextFile);
     }
 
-    function sendSingleFile(file) {
-        isSending = true;
-
+    // Đẩy file lên từng mảnh kèm hiển thị % Upload
+    async function uploadSingleFile(file) {
+        isUploading = true;
         document.getElementById('upload-box').style.display = 'block';
         document.getElementById('upload-percent').innerText = '0%';
         document.getElementById('upload-bar').style.width = '0%';
         document.getElementById('upload-info').innerText = `Đang đẩy lên: ${file.name} (${formatBytes(file.size)})`;
 
-        socket.emit('group_file_meta', {
-            room: roomCode,
-            name: file.name,
-            size: file.size
-        });
+        const chunkSize = 256 * 1024; // 256KB mỗi mảnh
+        const totalChunks = Math.max(1, Math.ceil(file.size / chunkSize));
 
-        const chunkSize = 32768; // 32KB mỗi gói
-        let offset = 0;
-        const reader = new FileReader();
-
-        reader.onload = (e) => {
-            socket.emit('group_file_chunk', {
-                room: roomCode,
-                chunk: e.target.result
+        try {
+            // Khởi tạo file trên server
+            const initRes = await fetch('/api/file/init', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    room: roomCode,
+                    user_id: userId,
+                    name: file.name,
+                    size: file.size,
+                    total_chunks: totalChunks
+                })
             });
-            offset += e.target.result.byteLength;
-
-            const percent = Math.min(100, Math.round((offset / file.size) * 100));
-            document.getElementById('upload-percent').innerText = `${percent}%`;
-            document.getElementById('upload-bar').style.width = `${percent}%`;
-
-            if (offset < file.size) {
-                setTimeout(() => readSlice(offset), 15);
-            } else {
-                isSending = false;
-                appendSysMsg(`⬆️ Đã đẩy lên xong "${file.name}" cho cả nhóm!`);
-                document.getElementById('upload-info').innerText = `Hoàn tất 100%: ${file.name}`;
-                setTimeout(processFileQueue, 300);
+            const initData = await initRes.json();
+            if (initData.error) {
+                alert(initData.error);
+                isUploading = false;
+                return;
             }
-        };
+            const fileId = initData.file_id;
 
-        const readSlice = (o) => {
-            const slice = file.slice(offset, o + chunkSize);
-            reader.readAsArrayBuffer(slice);
-        };
-        readSlice(0);
+            for (let i = 0; i < totalChunks; i++) {
+                const start = i * chunkSize;
+                const end = Math.min(file.size, start + chunkSize);
+                const slice = file.slice(start, end);
+                const b64 = await blobToBase64(slice);
+
+                await fetch('/api/file/chunk', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        room: roomCode,
+                        file_id: fileId,
+                        index: i,
+                        data: b64
+                    })
+                });
+
+                const percent = Math.min(100, Math.round(((i + 1) / totalChunks) * 100));
+                document.getElementById('upload-percent').innerText = `${percent}%`;
+                document.getElementById('upload-bar').style.width = `${percent}%`;
+            }
+
+            // Báo hoàn tất để tất cả thành viên trong phòng tự tải xuống
+            await fetch('/api/file/complete', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    room: roomCode,
+                    user_id: userId,
+                    file_id: fileId
+                })
+            });
+
+            appendSysMsg(`⬆️ Đã đẩy lên xong "${file.name}" (100%). Ai nhập mã ${roomCode} đều tải về được!`);
+            document.getElementById('upload-info').innerText = `Hoàn tất 100%: ${file.name}`;
+        } catch (err) {
+            alert('Lỗi khi đẩy file lên: ' + file.name);
+        }
+
+        isUploading = false;
+        setTimeout(processUploadQueue, 200);
+    }
+
+    // Tải file về từng mảnh kèm hiển thị % Download
+    async function downloadFileFromServer(meta) {
+        document.getElementById('download-box').style.display = 'block';
+        document.getElementById('download-percent').innerText = '0%';
+        document.getElementById('download-bar').style.width = '0%';
+        document.getElementById('download-info').innerText = `Từ ${meta.sender_name}: ${meta.name} (${formatBytes(meta.size)})`;
+
+        const totalChunks = meta.total_chunks;
+        const parts = [];
+
+        try {
+            for (let i = 0; i < totalChunks; i++) {
+                const res = await fetch(`/api/file/chunk?room=${roomCode}&file_id=${meta.file_id}&index=${i}`);
+                const data = await res.json();
+                if (data.error) throw new Error(data.error);
+
+                parts.push(base64ToUint8Array(data.data));
+
+                const percent = Math.min(100, Math.round(((i + 1) / totalChunks) * 100));
+                document.getElementById('download-percent').innerText = `${percent}%`;
+                document.getElementById('download-bar').style.width = `${percent}%`;
+            }
+
+            const blob = new Blob(parts);
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = meta.name;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+
+            appendSysMsg(`⬇️ Đã tải xuống xong "${meta.name}" từ ${meta.sender_name}`);
+            document.getElementById('download-info').innerText = `Hoàn tất 100%: ${meta.name}`;
+        } catch (err) {
+            appendSysMsg(`❌ Lỗi tải file "${meta.name}"`);
+        }
+    }
+
+    function blobToBase64(blob) {
+        return new Promise((resolve) => {
+            const reader = new FileReader();
+            reader.onload = () => {
+                const base64 = reader.result.split(',')[1];
+                resolve(base64);
+            };
+            reader.readAsDataURL(blob);
+        });
+    }
+
+    function base64ToUint8Array(base64) {
+        const binaryString = atob(base64);
+        const len = binaryString.length;
+        const bytes = new Uint8Array(len);
+        for (let i = 0; i < len; i++) {
+            bytes[i] = binaryString.charCodeAt(i);
+        }
+        return bytes;
     }
 </script>
 </body>
@@ -511,94 +614,182 @@ HTML_TEMPLATE = """
 def index():
     return render_template_string(HTML_TEMPLATE)
 
-@socketio.on('create_room')
-def handle_create():
+@app.route('/api/create', methods=['POST'])
+def api_create():
+    cleanup_rooms()
     code = str(random.randint(1000, 9999))
     while code in rooms:
         code = str(random.randint(1000, 9999))
+
+    user_id = str(uuid.uuid4())
     member_name = "Thành viên 1"
     rooms[code] = {
-        'members': {request.sid: member_name},
-        'counter': 1
+        'members': {user_id: {'name': member_name, 'last_seen': time.time()}},
+        'counter': 1,
+        'events': [],
+        'event_seq': 0,
+        'files': {}
     }
-    join_room(code)
-    emit('room_joined_success', {
+    return jsonify({
         'room': code,
+        'user_id': user_id,
         'your_name': member_name,
-        'count': 1
+        'count': 1,
+        'last_event_id': 0
     })
 
-@socketio.on('join_room')
-def handle_join(data):
-    code = data.get('room')
+@app.route('/api/join', methods=['POST'])
+def api_join():
+    cleanup_rooms()
+    body = request.get_json(silent=True) or {}
+    code = str(body.get('room', '')).strip()
     if code not in rooms:
-        emit('error_msg', {'msg': 'Mã 4 số không tồn tại hoặc đã kết thúc!'})
-        return
-    if len(rooms[code]['members']) >= MAX_USERS:
-        emit('error_msg', {'msg': f'Phòng đã đầy ({MAX_USERS}/{MAX_USERS} người)!'})
-        return
+        return jsonify({'error': 'Mã 4 số không tồn tại hoặc phòng đã kết thúc!'}), 404
 
-    rooms[code]['counter'] += 1
-    member_name = f"Thành viên {rooms[code]['counter']}"
-    rooms[code]['members'][request.sid] = member_name
-    join_room(code)
+    r = rooms[code]
+    if len(r['members']) >= MAX_USERS:
+        return jsonify({'error': f'Phòng đã đầy ({MAX_USERS}/{MAX_USERS} người)!'}), 400
 
-    count = len(rooms[code]['members'])
-    emit('room_joined_success', {
-        'room': code,
-        'your_name': member_name,
-        'count': count
+    r['counter'] += 1
+    user_id = str(uuid.uuid4())
+    member_name = f"Thành viên {r['counter']}"
+    r['members'][user_id] = {'name': member_name, 'last_seen': time.time()}
+
+    r['event_seq'] += 1
+    r['events'].append({
+        'id': r['event_seq'],
+        'type': 'sys',
+        'text': f'➕ {member_name} đã tham gia phòng.'
     })
-    emit('room_update', {
-        'count': count,
-        'notice': f'➕ {member_name} đã tham gia phòng.'
-    }, to=code, include_self=False)
 
-@socketio.on('group_message')
-def handle_group_msg(data):
-    code = data.get('room')
-    if code in rooms and request.sid in rooms[code]['members']:
-        sender = rooms[code]['members'][request.sid]
-        emit('group_message', {
-            'sender': sender,
-            'text': data.get('text')
-        }, to=code, include_self=False)
+    # Lấy các file đã có sẵn trong phòng để người vào sau tự động tải luôn
+    existing_files = [
+        ev for ev in r['events'] if ev.get('type') == 'file_ready'
+    ]
+    start_since = existing_files[0]['id'] - 1 if existing_files else r['event_seq']
 
-@socketio.on('group_file_meta')
-def handle_file_meta(data):
-    code = data.get('room')
-    if code in rooms and request.sid in rooms[code]['members']:
-        sender = rooms[code]['members'][request.sid]
-        emit('group_file_meta', {
-            'sender': sender,
-            'name': data.get('name'),
-            'size': data.get('size')
-        }, to=code, include_self=False)
+    return jsonify({
+        'room': code,
+        'user_id': user_id,
+        'your_name': member_name,
+        'count': len(r['members']),
+        'last_event_id': start_since
+    })
 
-@socketio.on('group_file_chunk')
-def handle_file_chunk(data):
-    code = data.get('room')
-    if code in rooms:
-        emit('group_file_chunk', data.get('chunk'), to=code, include_self=False)
+@app.route('/api/poll', methods=['GET'])
+def api_poll():
+    code = request.args.get('room', '')
+    user_id = request.args.get('user_id', '')
+    since = int(request.args.get('since', 0))
 
-@socketio.on('disconnect')
-def handle_disconnect():
-    sid = request.sid
-    empty_rooms = []
-    for code, info in rooms.items():
-        if sid in info['members']:
-            left_name = info['members'].pop(sid)
-            count = len(info['members'])
-            if count == 0:
-                empty_rooms.append(code)
-            else:
-                emit('room_update', {
-                    'count': count,
-                    'notice': f'➖ {left_name} đã rời khỏi phòng.'
-                }, to=code)
-    for code in empty_rooms:
-        del rooms[code]
+    if code not in rooms:
+        return jsonify({'error': 'Phòng không tồn tại'}), 404
+
+    r = rooms[code]
+    if user_id in r['members']:
+        r['members'][user_id]['last_seen'] = time.time()
+
+    cleanup_rooms()
+    if code not in rooms:
+        return jsonify({'error': 'Phòng đã đóng'}), 404
+
+    new_events = [ev for ev in r['events'] if ev['id'] > since]
+    return jsonify({
+        'count': len(r['members']),
+        'events': new_events
+    })
+
+@app.route('/api/message', methods=['POST'])
+def api_message():
+    body = request.get_json(silent=True) or {}
+    code = body.get('room', '')
+    user_id = body.get('user_id', '')
+    text = str(body.get('text', '')).strip()
+
+    if code in rooms and user_id in rooms[code]['members'] and text:
+        r = rooms[code]
+        r['members'][user_id]['last_seen'] = time.time()
+        sender_name = r['members'][user_id]['name']
+        r['event_seq'] += 1
+        r['events'].append({
+            'id': r['event_seq'],
+            'type': 'chat',
+            'sender_id': user_id,
+            'sender_name': sender_name,
+            'text': text
+        })
+        return jsonify({'ok': True})
+    return jsonify({'error': 'Không gửi được tin nhắn'}), 400
+
+@app.route('/api/file/init', methods=['POST'])
+def api_file_init():
+    body = request.get_json(silent=True) or {}
+    code = body.get('room', '')
+    user_id = body.get('user_id', '')
+    if code not in rooms or user_id not in rooms[code]['members']:
+        return jsonify({'error': 'Phòng không hợp lệ'}), 400
+
+    r = rooms[code]
+    file_id = str(uuid.uuid4())
+    r['files'][file_id] = {
+        'name': body.get('name', 'file'),
+        'size': int(body.get('size', 0)),
+        'sender_id': user_id,
+        'sender_name': r['members'][user_id]['name'],
+        'total_chunks': int(body.get('total_chunks', 1)),
+        'chunks': {}
+    }
+    return jsonify({'file_id': file_id})
+
+@app.route('/api/file/chunk', methods=['POST'])
+def api_file_chunk_post():
+    body = request.get_json(silent=True) or {}
+    code = body.get('room', '')
+    file_id = body.get('file_id', '')
+    idx = int(body.get('index', 0))
+    data = body.get('data', '')
+
+    if code in rooms and file_id in rooms[code]['files']:
+        rooms[code]['files'][file_id]['chunks'][idx] = data
+        return jsonify({'ok': True})
+    return jsonify({'error': 'Lỗi lưu mảnh file'}), 400
+
+@app.route('/api/file/complete', methods=['POST'])
+def api_file_complete():
+    body = request.get_json(silent=True) or {}
+    code = body.get('room', '')
+    user_id = body.get('user_id', '')
+    file_id = body.get('file_id', '')
+
+    if code in rooms and file_id in rooms[code]['files']:
+        r = rooms[code]
+        f = r['files'][file_id]
+        r['event_seq'] += 1
+        r['events'].append({
+            'id': r['event_seq'],
+            'type': 'file_ready',
+            'file_id': file_id,
+            'sender_id': user_id,
+            'sender_name': f['sender_name'],
+            'name': f['name'],
+            'size': f['size'],
+            'total_chunks': f['total_chunks']
+        })
+        return jsonify({'ok': True})
+    return jsonify({'error': 'Không tìm thấy file'}), 400
+
+@app.route('/api/file/chunk', methods=['GET'])
+def api_file_chunk_get():
+    code = request.args.get('room', '')
+    file_id = request.args.get('file_id', '')
+    idx = int(request.args.get('index', 0))
+
+    if code in rooms and file_id in rooms[code]['files']:
+        chunks = rooms[code]['files'][file_id]['chunks']
+        if idx in chunks:
+            return jsonify({'data': chunks[idx]})
+    return jsonify({'error': 'Không tìm thấy dữ liệu file'}), 404
 
 if __name__ == '__main__':
     port = int(os.environ.get('PORT', 5000))
-    socketio.run(app, host='0.0.0.0', port=port)
+    app.run(host='0.0.0.0', port=port)
