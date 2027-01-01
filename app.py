@@ -2,40 +2,42 @@ import os
 import random
 import time
 import uuid
-import base64
-from flask import Flask, render_template_string, request, jsonify
+from flask import Flask, render_template_string, request, jsonify, make_response
 
 app = Flask(__name__)
 app.config['SECRET_KEY'] = 'nguyen-huy-le-group-2027'
 
 MAX_USERS = 10
-# Lưu trữ phòng trên RAM:
-# rooms[code] = {
-#   'members': {user_id: {'name': str, 'last_seen': float}},
-#   'counter': int,
-#   'events': [{'id': int, 'type': str, ...}],
-#   'event_seq': int,
-#   'files': {file_id: {'name': str, 'size': int, 'sender': str, 'chunks': {idx: b64}, 'total_chunks': int, 'ready': bool}}
-# }
+TTL_SECONDS = 15 * 60  # Tự động xóa tin nhắn & file sau 15 phút (900 giây)
 rooms = {}
 
 def cleanup_rooms():
     now = time.time()
     empty_codes = []
     for code, r in list(rooms.items()):
-        # Xóa thành viên không hoạt động quá 25 giây
-        expired_users = [uid for uid, info in r['members'].items() if now - info['last_seen'] > 25]
+        # 1. Xóa thành viên không hoạt động quá 30 giây
+        expired_users = [uid for uid, info in r['members'].items() if now - info['last_seen'] > 30]
         for uid in expired_users:
             left_name = r['members'].pop(uid)['name']
             r['event_seq'] += 1
             r['events'].append({
                 'id': r['event_seq'],
+                'ts': now,
                 'type': 'sys',
-                'text': f'➖ {left_name} đã rời khỏi phòng.',
-                'count': len(r['members'])
+                'text': f'➖ {left_name} đã rời khỏi phòng.'
             })
+
+        # 2. Tự động xóa tin nhắn & thông báo quá 15 phút trên server
+        r['events'] = [ev for ev in r['events'] if now - ev.get('ts', now) <= TTL_SECONDS]
+
+        # 3. Tự động xóa các file quá 15 phút để giải phóng RAM
+        expired_files = [fid for fid, finfo in r['files'].items() if now - finfo.get('ts', now) > TTL_SECONDS]
+        for fid in expired_files:
+            r['files'].pop(fid, None)
+
         if len(r['members']) == 0:
             empty_codes.append(code)
+
     for code in empty_codes:
         rooms.pop(code, None)
 
@@ -45,6 +47,9 @@ HTML_TEMPLATE = """
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+    <meta http-equiv="Pragma" content="no-cache">
+    <meta http-equiv="Expires" content="0">
     <title>Chuyển Dữ Liệu & Chat Nhóm (Tối đa 10 người) - Nguyễn Huy Lê</title>
     <style>
         body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #eef2f6; margin: 0; padding: 16px; display: flex; justify-content: center; }
@@ -140,6 +145,7 @@ HTML_TEMPLATE = """
             letter-spacing: 6px;
         }
         .conn-badge { font-size: 12px; padding: 5px 10px; border-radius: 20px; font-weight: bold; background: #dcfce7; color: #15803d; }
+        .ttl-note { font-size: 11px; color: #b45309; background: #fef3c7; padding: 4px 8px; border-radius: 6px; text-align: center; margin-bottom: 8px; font-weight: 600; }
         
         #chat-box { height: 220px; overflow-y: auto; border: 1px solid #cbd5e1; border-radius: 10px; padding: 10px; margin-bottom: 10px; background: #f8fafc; text-align: left; }
         .msg-row { margin: 8px 0; display: flex; flex-direction: column; }
@@ -229,7 +235,7 @@ HTML_TEMPLATE = """
         </div>
     </div>
 
-    <!-- Màn hình phòng làm việc (Hiện ngay mã 4 chữ số to rõ) -->
+    <!-- Màn hình phòng làm việc -->
     <div id="workspace">
         <div class="room-banner-box">
             <div>
@@ -241,6 +247,8 @@ HTML_TEMPLATE = """
                 <div style="font-size: 11px; color: #64748b; margin-top: 5px;">Đưa mã 4 số này cho người nhận</div>
             </div>
         </div>
+
+        <div class="ttl-note">⏳ Bảo mật: Tin nhắn & dữ liệu sẽ tự động xóa sau 15 phút</div>
 
         <div id="chat-box"></div>
 
@@ -287,6 +295,8 @@ HTML_TEMPLATE = """
     let isUploading = false;
     let downloadedFileIds = new Set();
     let pollTimer = null;
+    let cleanupTimer = null;
+    const MSG_TTL_MS = 15 * 60 * 1000; // 15 phút = 900.000 ms
 
     // 1. Khi bấm dấu + chọn file ở màn hình đầu
     async function handleInitialFiles(fileList) {
@@ -310,6 +320,7 @@ HTML_TEMPLATE = """
     async function createRoomRequest() {
         try {
             const res = await fetch('/api/create', { method: 'POST' });
+            if (!res.ok) throw new Error('HTTP ' + res.status);
             const data = await res.json();
             if (data.error) {
                 alert(data.error);
@@ -317,7 +328,8 @@ HTML_TEMPLATE = """
             }
             enterWorkspace(data);
         } catch (err) {
-            alert('Lỗi kết nối tới máy chủ, vui lòng thử lại!');
+            document.getElementById('queued-files-info').innerText = '';
+            alert('Không kết nối được máy chủ (' + err.message + '). Vui lòng kiểm tra lại mạng hoặc chờ Render khởi động!');
         }
     }
 
@@ -342,7 +354,7 @@ HTML_TEMPLATE = """
             enterWorkspace(data);
         } catch (err) {
             btn.disabled = false;
-            alert('Lỗi kết nối tới máy chủ!');
+            alert('Lỗi kết nối tới máy chủ: ' + err.message);
         }
     }
 
@@ -360,10 +372,9 @@ HTML_TEMPLATE = """
 
         appendSysMsg(`Bạn đã vào phòng mã ${roomCode} (${myName}). Đưa mã 4 số này cho tối đa 10 người cùng vào!`);
 
-        // Bắt đầu vòng lặp nhận tin nhắn & file mới
         startPolling();
+        startAutoDeleteOldMessages();
 
-        // Nếu có file vừa chọn ở màn hình ngoài, đẩy lên ngay lập tức để ai nhập mã 4 số là tải được luôn
         if (pendingFiles.length > 0) {
             processUploadQueue();
         }
@@ -373,13 +384,28 @@ HTML_TEMPLATE = """
         document.getElementById('conn-mode').innerText = `● Nhóm: ${count}/10 người`;
     }
 
-    // Vòng lặp kiểm tra tin nhắn và file mới mỗi 1 giây
+    // Tự động dọn sạch các tin nhắn hiển thị trên màn hình đã quá 15 phút
+    function startAutoDeleteOldMessages() {
+        if (cleanupTimer) clearInterval(cleanupTimer);
+        cleanupTimer = setInterval(() => {
+            const now = Date.now();
+            const box = document.getElementById('chat-box');
+            const items = box.querySelectorAll('[data-created]');
+            items.forEach(el => {
+                const created = parseInt(el.getAttribute('data-created'), 10);
+                if (now - created >= MSG_TTL_MS) {
+                    el.remove();
+                }
+            });
+        }, 5000);
+    }
+
     function startPolling() {
         if (pollTimer) clearInterval(pollTimer);
         pollTimer = setInterval(async () => {
             if (!roomCode || !userId) return;
             try {
-                const res = await fetch(`/api/poll?room=${roomCode}&user_id=${userId}&since=${lastEventId}`);
+                const res = await fetch(`/api/poll?room=${roomCode}&user_id=${userId}&since=${lastEventId}&_t=${Date.now()}`);
                 const data = await res.json();
                 if (data.error) return;
 
@@ -406,7 +432,6 @@ HTML_TEMPLATE = """
         }, 1000);
     }
 
-    // Gửi tin nhắn nhóm
     async function sendMessage() {
         const input = document.getElementById('msg-input');
         const text = input.value.trim();
@@ -425,6 +450,7 @@ HTML_TEMPLATE = """
         const box = document.getElementById('chat-box');
         const row = document.createElement('div');
         row.className = `msg-row ${type}`;
+        row.setAttribute('data-created', Date.now().toString());
 
         const label = document.createElement('div');
         label.className = 'msg-sender';
@@ -444,6 +470,7 @@ HTML_TEMPLATE = """
         const box = document.getElementById('chat-box');
         const div = document.createElement('div');
         div.className = 'msg sys';
+        div.setAttribute('data-created', Date.now().toString());
         div.innerText = text;
         box.appendChild(div);
         box.scrollTop = box.scrollHeight;
@@ -457,7 +484,6 @@ HTML_TEMPLATE = """
         return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i];
     }
 
-    // Thêm file khi đang ở trong phòng
     function enqueueAndSendFiles(fileList) {
         if (!fileList || fileList.length === 0) return;
         pendingFiles.push(...Array.from(fileList));
@@ -471,7 +497,6 @@ HTML_TEMPLATE = """
         uploadSingleFile(nextFile);
     }
 
-    // Đẩy file lên từng mảnh kèm hiển thị % Upload
     async function uploadSingleFile(file) {
         isUploading = true;
         document.getElementById('upload-box').style.display = 'block';
@@ -479,11 +504,10 @@ HTML_TEMPLATE = """
         document.getElementById('upload-bar').style.width = '0%';
         document.getElementById('upload-info').innerText = `Đang đẩy lên: ${file.name} (${formatBytes(file.size)})`;
 
-        const chunkSize = 256 * 1024; // 256KB mỗi mảnh
+        const chunkSize = 256 * 1024;
         const totalChunks = Math.max(1, Math.ceil(file.size / chunkSize));
 
         try {
-            // Khởi tạo file trên server
             const initRes = await fetch('/api/file/init', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
@@ -525,7 +549,6 @@ HTML_TEMPLATE = """
                 document.getElementById('upload-bar').style.width = `${percent}%`;
             }
 
-            // Báo hoàn tất để tất cả thành viên trong phòng tự tải xuống
             await fetch('/api/file/complete', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
@@ -536,7 +559,7 @@ HTML_TEMPLATE = """
                 })
             });
 
-            appendSysMsg(`⬆️ Đã đẩy lên xong "${file.name}" (100%). Ai nhập mã ${roomCode} đều tải về được!`);
+            appendSysMsg(`⬆️ Đã đẩy lên xong "${file.name}" (100%). Ai nhập mã ${roomCode} trong 15 phút tới đều tải được!`);
             document.getElementById('upload-info').innerText = `Hoàn tất 100%: ${file.name}`;
         } catch (err) {
             alert('Lỗi khi đẩy file lên: ' + file.name);
@@ -546,7 +569,6 @@ HTML_TEMPLATE = """
         setTimeout(processUploadQueue, 200);
     }
 
-    // Tải file về từng mảnh kèm hiển thị % Download
     async function downloadFileFromServer(meta) {
         document.getElementById('download-box').style.display = 'block';
         document.getElementById('download-percent').innerText = '0%';
@@ -588,10 +610,7 @@ HTML_TEMPLATE = """
     function blobToBase64(blob) {
         return new Promise((resolve) => {
             const reader = new FileReader();
-            reader.onload = () => {
-                const base64 = reader.result.split(',')[1];
-                resolve(base64);
-            };
+            reader.onload = () => resolve(reader.result.split(',')[1]);
             reader.readAsDataURL(blob);
         });
     }
@@ -612,7 +631,11 @@ HTML_TEMPLATE = """
 
 @app.route('/')
 def index():
-    return render_template_string(HTML_TEMPLATE)
+    resp = make_response(render_template_string(HTML_TEMPLATE))
+    resp.headers['Cache-Control'] = 'no-cache, no-store, must-revalidate'
+    resp.headers['Pragma'] = 'no-cache'
+    resp.headers['Expires'] = '0'
+    return resp
 
 @app.route('/api/create', methods=['POST'])
 def api_create():
@@ -644,27 +667,30 @@ def api_join():
     body = request.get_json(silent=True) or {}
     code = str(body.get('room', '')).strip()
     if code not in rooms:
-        return jsonify({'error': 'Mã 4 số không tồn tại hoặc phòng đã kết thúc!'}), 404
+        return jsonify({'error': 'Mã 4 số không tồn tại hoặc đã hết hạn 15 phút!'}), 404
 
     r = rooms[code]
     if len(r['members']) >= MAX_USERS:
         return jsonify({'error': f'Phòng đã đầy ({MAX_USERS}/{MAX_USERS} người)!'}), 400
 
+    now = time.time()
     r['counter'] += 1
     user_id = str(uuid.uuid4())
     member_name = f"Thành viên {r['counter']}"
-    r['members'][user_id] = {'name': member_name, 'last_seen': time.time()}
+    r['members'][user_id] = {'name': member_name, 'last_seen': now}
 
     r['event_seq'] += 1
     r['events'].append({
         'id': r['event_seq'],
+        'ts': now,
         'type': 'sys',
         'text': f'➕ {member_name} đã tham gia phòng.'
     })
 
-    # Lấy các file đã có sẵn trong phòng để người vào sau tự động tải luôn
+    # Lấy các file còn hạn trong 15 phút để người vào sau tải luôn
     existing_files = [
-        ev for ev in r['events'] if ev.get('type') == 'file_ready'
+        ev for ev in r['events']
+        if ev.get('type') == 'file_ready' and (now - ev.get('ts', now) <= TTL_SECONDS)
     ]
     start_since = existing_files[0]['id'] - 1 if existing_files else r['event_seq']
 
@@ -686,14 +712,18 @@ def api_poll():
         return jsonify({'error': 'Phòng không tồn tại'}), 404
 
     r = rooms[code]
+    now = time.time()
     if user_id in r['members']:
-        r['members'][user_id]['last_seen'] = time.time()
+        r['members'][user_id]['last_seen'] = now
 
     cleanup_rooms()
     if code not in rooms:
         return jsonify({'error': 'Phòng đã đóng'}), 404
 
-    new_events = [ev for ev in r['events'] if ev['id'] > since]
+    new_events = [
+        ev for ev in r['events']
+        if ev['id'] > since and (now - ev.get('ts', now) <= TTL_SECONDS)
+    ]
     return jsonify({
         'count': len(r['members']),
         'events': new_events
@@ -708,11 +738,13 @@ def api_message():
 
     if code in rooms and user_id in rooms[code]['members'] and text:
         r = rooms[code]
-        r['members'][user_id]['last_seen'] = time.time()
+        now = time.time()
+        r['members'][user_id]['last_seen'] = now
         sender_name = r['members'][user_id]['name']
         r['event_seq'] += 1
         r['events'].append({
             'id': r['event_seq'],
+            'ts': now,
             'type': 'chat',
             'sender_id': user_id,
             'sender_name': sender_name,
@@ -732,6 +764,7 @@ def api_file_init():
     r = rooms[code]
     file_id = str(uuid.uuid4())
     r['files'][file_id] = {
+        'ts': time.time(),
         'name': body.get('name', 'file'),
         'size': int(body.get('size', 0)),
         'sender_id': user_id,
@@ -764,9 +797,11 @@ def api_file_complete():
     if code in rooms and file_id in rooms[code]['files']:
         r = rooms[code]
         f = r['files'][file_id]
+        now = time.time()
         r['event_seq'] += 1
         r['events'].append({
             'id': r['event_seq'],
+            'ts': now,
             'type': 'file_ready',
             'file_id': file_id,
             'sender_id': user_id,
@@ -788,7 +823,7 @@ def api_file_chunk_get():
         chunks = rooms[code]['files'][file_id]['chunks']
         if idx in chunks:
             return jsonify({'data': chunks[idx]})
-    return jsonify({'error': 'Không tìm thấy dữ liệu file'}), 404
+    return jsonify({'error': 'File đã hết hạn 15 phút hoặc không tồn tại'}), 404
 
 if __name__ == '__main__':
     port = int(os.environ.get('PORT', 5000))
