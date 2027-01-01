@@ -8,7 +8,6 @@ app.config['SECRET_KEY'] = 'nguyen-huy-le-group-2027'
 socketio = SocketIO(app, cors_allowed_origins="*", async_mode='threading', max_http_buffer_size=50 * 1024 * 1024)
 
 MAX_USERS = 10
-# Cấu trúc rooms: { '123456': {'members': {sid1: 'Thành viên 1', ...}, 'counter': 1} }
 rooms = {}
 
 HTML_TEMPLATE = """
@@ -54,6 +53,7 @@ HTML_TEMPLATE = """
         
         /* Khung dấu + chọn file */
         .plus-upload-box {
+            display: block;
             border: 2px dashed #3b82f6;
             background: #eff6ff;
             border-radius: 12px;
@@ -87,20 +87,33 @@ HTML_TEMPLATE = """
         }
 
         .box { border: 1px solid #cbd5e1; border-radius: 10px; padding: 14px; margin-bottom: 14px; text-align: center; background: #fff; }
-        input[type="text"] { padding: 10px; font-size: 16px; border: 1px solid #94a3b8; border-radius: 8px; width: 58%; text-align: center; letter-spacing: 3px; font-weight: bold; }
+        input[type="text"], input[type="tel"] { padding: 10px; font-size: 18px; border: 1px solid #94a3b8; border-radius: 8px; width: 55%; text-align: center; letter-spacing: 5px; font-weight: bold; }
         button { padding: 10px 16px; font-size: 14px; border: none; border-radius: 8px; background: #2563eb; color: white; cursor: pointer; font-weight: 600; transition: 0.2s; }
         button:hover { background: #1d4ed8; }
         button:disabled { background: #94a3b8; cursor: not-allowed; }
         .btn-chat-code { background: #059669; width: 100%; font-size: 15px; padding: 11px; }
         .btn-chat-code:hover { background: #047857; }
-
-        .code-panel { display: none; background: #fef2f2; border: 1px solid #fecaca; border-radius: 10px; padding: 12px; margin-bottom: 14px; text-align: center; }
-        .code-display { font-size: 34px; font-weight: 800; color: #dc2626; letter-spacing: 6px; margin: 6px 0; }
         
         #workspace { display: none; }
-        .conn-badge { font-size: 12px; padding: 4px 10px; border-radius: 20px; font-weight: bold; background: #dcfce7; color: #15803d; }
-        #chat-box { height: 230px; overflow-y: auto; border: 1px solid #cbd5e1; border-radius: 10px; padding: 10px; margin-bottom: 10px; background: #f8fafc; text-align: left; }
+        .room-banner-box {
+            background: #fef2f2;
+            border: 1.5px solid #fecaca;
+            border-radius: 10px;
+            padding: 10px 14px;
+            margin-bottom: 12px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+        .big-4digit {
+            font-size: 32px;
+            font-weight: 900;
+            color: #dc2626;
+            letter-spacing: 6px;
+        }
+        .conn-badge { font-size: 12px; padding: 5px 10px; border-radius: 20px; font-weight: bold; background: #dcfce7; color: #15803d; }
         
+        #chat-box { height: 220px; overflow-y: auto; border: 1px solid #cbd5e1; border-radius: 10px; padding: 10px; margin-bottom: 10px; background: #f8fafc; text-align: left; }
         .msg-row { margin: 8px 0; display: flex; flex-direction: column; }
         .msg-sender { font-size: 11px; color: #64748b; margin-bottom: 2px; font-weight: 600; }
         .msg-row.me { align-items: flex-end; }
@@ -111,11 +124,11 @@ HTML_TEMPLATE = """
         .msg.sys { background: transparent; color: #64748b; font-style: italic; text-align: center; max-width: 100%; font-size: 12px; align-self: center; }
         
         .chat-input { display: flex; gap: 8px; }
-        .chat-input input { flex: 1; text-align: left; letter-spacing: normal; font-weight: normal; }
+        .chat-input input { flex: 1; text-align: left; letter-spacing: normal; font-weight: normal; font-size: 14px; }
         
         /* Khu vực gửi file & thanh % Upload / Download */
         .file-area { margin-top: 14px; padding-top: 14px; border-top: 1px dashed #cbd5e1; }
-        .btn-add-more { background: #eff6ff; color: #1d4ed8; border: 1px solid #93c5fd; width: 100%; font-weight: 700; }
+        .btn-add-more { display: block; text-align: center; padding: 10px; border-radius: 8px; background: #eff6ff; color: #1d4ed8; border: 1px solid #93c5fd; font-weight: 700; cursor: pointer; font-size: 14px; }
         .btn-add-more:hover { background: #dbeafe; }
         
         .progress-wrapper { margin-top: 12px; display: none; background: #f1f5f9; padding: 10px; border-radius: 8px; border: 1px solid #e2e8f0; }
@@ -166,33 +179,39 @@ HTML_TEMPLATE = """
 
     <!-- Màn hình chính -->
     <div id="setup-screen">
-        <!-- Ô dấu + bấm vào để chọn file up lên -->
-        <div class="plus-upload-box" onclick="document.getElementById('initial-file-input').click()">
+        <!-- Dùng thẻ label bọc input file để bấm trên mọi điện thoại/máy tính đều mở trình chọn file mượt 100% -->
+        <label class="plus-upload-box" for="initial-file-input">
             <div class="plus-circle">+</div>
             <div style="font-size: 16px; font-weight: 700; color: #1e3a8a;">Bấm vào dấu + để chọn file gửi đi</div>
-            <div style="font-size: 12px; color: #475569; margin-top: 4px;">Hỗ trợ chọn nhiều file • Gửi đồng loạt cho tối đa 10 người</div>
+            <div style="font-size: 12px; color: #475569; margin-top: 4px;">Chọn xong sẽ tự động sinh mã 4 chữ số cho bên kia tải</div>
             <div id="queued-files-info" class="selected-files-list"></div>
             <input type="file" id="initial-file-input" multiple style="display: none;" onchange="handleInitialFiles(this.files)">
-        </div>
+        </label>
 
         <!-- Ô ngay dưới: Tạo mã để nhắn tin -->
         <div class="box">
-            <button class="btn-chat-code" onclick="createChatOnlyRoom()">💬 Tạo Mã Nhắn Tin & Chia Sẻ Nhóm (10 người)</button>
+            <button class="btn-chat-code" onclick="createChatOnlyRoom()">💬 Tạo Mã 4 Số Nhắn Tin Trực Tiếp</button>
         </div>
 
-        <!-- Ô nhập mã để nhận file / vào chat -->
+        <!-- Ô nhập mã 4 số để nhận file / vào chat -->
         <div class="box">
-            <p style="margin-top:0; font-size:14px; color:#475569; font-weight: 600;">Nhập Mã 6 Số Để Nhận File hoặc Vào Phòng Chat</p>
-            <input type="text" id="room-input" maxlength="6" placeholder="Nhập 6 số">
+            <p style="margin-top:0; font-size:14px; color:#475569; font-weight: 600;">Nhập Mã 4 Chữ Số Để Nhận File hoặc Vào Chat</p>
+            <input type="tel" id="room-input" maxlength="4" placeholder="••••">
             <button onclick="joinRoom()">Vào Phòng</button>
         </div>
     </div>
 
-    <!-- Màn hình phòng làm việc (Vào thẳng phòng ngay khi tạo mã hoặc nhập mã) -->
+    <!-- Màn hình phòng làm việc (Hiện ngay mã 4 chữ số to rõ) -->
     <div id="workspace">
-        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; background: #f8fafc; padding: 8px 12px; border-radius: 8px; border: 1px solid #e2e8f0;">
-            <span id="conn-mode" class="conn-badge">● Đang có: 1/10 người</span>
-            <span style="font-size: 14px; color: #1e293b;">Mã phòng: <b id="active-room" style="color:#dc2626; font-size: 18px; letter-spacing: 2px;"></b></span>
+        <div class="room-banner-box">
+            <div>
+                <div style="font-size: 12px; color: #991b1b; font-weight: 600;">MÃ 4 SỐ CỦA PHÒNG:</div>
+                <div id="active-room" class="big-4digit"></div>
+            </div>
+            <div style="text-align: right;">
+                <span id="conn-mode" class="conn-badge">● Nhóm: 1/10 người</span>
+                <div style="font-size: 11px; color: #64748b; margin-top: 5px;">Đưa mã 4 số này cho người nhận</div>
+            </div>
         </div>
 
         <div id="chat-box"></div>
@@ -204,7 +223,7 @@ HTML_TEMPLATE = """
 
         <!-- Khu vực gửi thêm file & hiển thị % Upload / Download -->
         <div class="file-area">
-            <button class="btn-add-more" id="btn-send-more" onclick="document.getElementById('more-file-input').click()">➕ Bấm để chọn & gửi file cho cả nhóm</button>
+            <label class="btn-add-more" for="more-file-input" id="btn-send-more">➕ Bấm để chọn & gửi thêm file cho cả nhóm</label>
             <input type="file" id="more-file-input" multiple style="display: none;" onchange="enqueueAndSendFiles(this.files)">
 
             <!-- Thanh % ĐẨY LÊN (UPLOAD) -->
@@ -242,12 +261,21 @@ HTML_TEMPLATE = """
     function handleInitialFiles(fileList) {
         if (!fileList || fileList.length === 0) return;
         pendingFiles = Array.from(fileList);
+        document.getElementById('queued-files-info').innerText = `Đang tạo mã 4 số cho ${pendingFiles.length} file...`;
+        if (!socket.connected) {
+            alert('Đang kết nối tới máy chủ, vui lòng thử lại sau 2 giây!');
+            return;
+        }
         socket.emit('create_room');
     }
 
     // Khi bấm nút Tạo Mã Nhắn Tin
     function createChatOnlyRoom() {
         pendingFiles = [];
+        if (!socket.connected) {
+            alert('Đang kết nối tới máy chủ, vui lòng thử lại sau 2 giây!');
+            return;
+        }
         socket.emit('create_room');
     }
 
@@ -261,15 +289,16 @@ HTML_TEMPLATE = """
         document.getElementById('active-room').innerText = roomCode;
         updateMemberBadge(memberCount);
 
-        appendSysMsg(`Bạn đã vào phòng ${roomCode} với tên "${myName}". Chia sẻ mã này cho tối đa 10 người cùng vào!`);
+        appendSysMsg(`Đã tạo/vào phòng mã ${roomCode} (${myName}).`);
         if (pendingFiles.length > 0) {
-            appendSysMsg(`Đã xếp hàng ${pendingFiles.length} file. File sẽ tự động gửi ngay khi có người thứ 2 vào phòng!`);
+            const names = pendingFiles.map(f => f.name).join(', ');
+            appendSysMsg(`📦 Đã sẵn sàng ${pendingFiles.length} file (${names}). Bên kia chỉ cần nhập mã ${roomCode} là file tự động tải về!`);
         }
     });
 
     function joinRoom() {
         const code = document.getElementById('room-input').value.trim();
-        if (code.length !== 6) return alert('Vui lòng nhập đủ 6 chữ số!');
+        if (code.length !== 4) return alert('Vui lòng nhập đủ 4 chữ số!');
         socket.emit('join_room', { room: code });
     }
 
@@ -281,7 +310,7 @@ HTML_TEMPLATE = """
         if (data.notice) {
             appendSysMsg(data.notice);
         }
-        // Nếu có người mới vào và máy mình đang có file chờ gửi thì tự động gửi ngay
+        // Khi có người thứ 2 nhập mã 4 số vào phòng, tự động đẩy file lên ngay
         if (memberCount >= 2 && pendingFiles.length > 0 && !isSending) {
             processFileQueue();
         }
@@ -291,7 +320,7 @@ HTML_TEMPLATE = """
         document.getElementById('conn-mode').innerText = `● Nhóm: ${count}/10 người`;
     }
 
-    // Nhận dữ liệu nhóm (Chat hoặc File) từ người khác trong phòng
+    // Nhận dữ liệu nhóm (Chat hoặc File)
     let incomingFileInfo = null;
     let receivedBuffers = [];
     let receivedSize = 0;
@@ -388,7 +417,7 @@ HTML_TEMPLATE = """
         pendingFiles.push(...Array.from(fileList));
         document.getElementById('more-file-input').value = '';
         if (memberCount < 2) {
-            appendSysMsg(`Đã chọn ${pendingFiles.length} file. Đang chờ ít nhất 1 người nữa nhập mã ${roomCode} để bắt đầu đẩy file lên...`);
+            appendSysMsg(`Đã chọn ${pendingFiles.length} file. Đang chờ người kia nhập mã ${roomCode} để bắt đầu đẩy file lên...`);
         } else {
             processFileQueue();
         }
@@ -402,12 +431,11 @@ HTML_TEMPLATE = """
 
     function sendSingleFile(file) {
         isSending = true;
-        document.getElementById('btn-send-more').disabled = true;
 
         document.getElementById('upload-box').style.display = 'block';
         document.getElementById('upload-percent').innerText = '0%';
         document.getElementById('upload-bar').style.width = '0%';
-        document.getElementById('upload-info').innerText = `Đang phát cho nhóm: ${file.name} (${formatBytes(file.size)})`;
+        document.getElementById('upload-info').innerText = `Đang đẩy lên: ${file.name} (${formatBytes(file.size)})`;
 
         socket.emit('group_file_meta', {
             room: roomCode,
@@ -434,7 +462,6 @@ HTML_TEMPLATE = """
                 setTimeout(() => readSlice(offset), 15);
             } else {
                 isSending = false;
-                document.getElementById('btn-send-more').disabled = false;
                 appendSysMsg(`⬆️ Đã đẩy lên xong "${file.name}" cho cả nhóm!`);
                 document.getElementById('upload-info').innerText = `Hoàn tất 100%: ${file.name}`;
                 setTimeout(processFileQueue, 300);
@@ -458,9 +485,10 @@ def index():
 
 @socketio.on('create_room')
 def handle_create():
-    code = str(random.randint(100000, 999999))
+    # Sinh mã ngẫu nhiên gồm 4 chữ số (từ 1000 đến 9999)
+    code = str(random.randint(1000, 9999))
     while code in rooms:
-        code = str(random.randint(100000, 999999))
+        code = str(random.randint(1000, 9999))
     member_name = "Thành viên 1"
     rooms[code] = {
         'members': {request.sid: member_name},
@@ -477,7 +505,7 @@ def handle_create():
 def handle_join(data):
     code = data.get('room')
     if code not in rooms:
-        emit('error_msg', {'msg': 'Mã phòng không tồn tại hoặc đã kết thúc!'})
+        emit('error_msg', {'msg': 'Mã 4 số không tồn tại hoặc đã kết thúc!'})
         return
     if len(rooms[code]['members']) >= MAX_USERS:
         emit('error_msg', {'msg': f'Phòng đã đầy ({MAX_USERS}/{MAX_USERS} người)!'})
