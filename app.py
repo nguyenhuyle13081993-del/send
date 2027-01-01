@@ -1,13 +1,14 @@
 import os
 import random
-from flask import Flask, render_template_string
+from flask import Flask, render_template_string, request
 from flask_socketio import SocketIO, join_room, emit
 
 app = Flask(__name__)
-app.config['SECRET_KEY'] = 'nguyen-huy-le-p2p-2027'
-# Tăng max_http_buffer_size lên 50MB để dự phòng trường hợp cần relay qua server
+app.config['SECRET_KEY'] = 'nguyen-huy-le-group-2027'
 socketio = SocketIO(app, cors_allowed_origins="*", async_mode='threading', max_http_buffer_size=50 * 1024 * 1024)
 
+MAX_USERS = 10
+# Cấu trúc rooms: { '123456': {'members': {sid1: 'Thành viên 1', ...}, 'counter': 1} }
 rooms = {}
 
 HTML_TEMPLATE = """
@@ -16,7 +17,7 @@ HTML_TEMPLATE = """
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Chuyển Dữ Liệu & Chat - Nguyễn Huy Lê</title>
+    <title>Chuyển Dữ Liệu & Chat Nhóm (Tối đa 10 người) - Nguyễn Huy Lê</title>
     <script src="https://socket.io"></script>
     <style>
         body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #eef2f6; margin: 0; padding: 16px; display: flex; justify-content: center; }
@@ -50,28 +51,72 @@ HTML_TEMPLATE = """
         }
 
         h2 { text-align: center; color: #1e293b; margin: 8px 0 14px 0; font-size: 20px; }
-        .box { border: 1px solid #cbd5e1; border-radius: 10px; padding: 15px; margin-bottom: 14px; text-align: center; background: #fff; }
+        
+        /* Khung dấu + chọn file */
+        .plus-upload-box {
+            border: 2px dashed #3b82f6;
+            background: #eff6ff;
+            border-radius: 12px;
+            padding: 20px 15px;
+            text-align: center;
+            cursor: pointer;
+            transition: 0.2s;
+            margin-bottom: 14px;
+        }
+        .plus-upload-box:hover {
+            background: #dbeafe;
+            border-color: #1d4ed8;
+        }
+        .plus-circle {
+            width: 54px;
+            height: 54px;
+            background: #2563eb;
+            color: white;
+            border-radius: 50%;
+            font-size: 34px;
+            line-height: 50px;
+            font-weight: bold;
+            margin: 0 auto 8px auto;
+            box-shadow: 0 4px 10px rgba(37,99,235,0.3);
+        }
+        .selected-files-list {
+            font-size: 13px;
+            color: #1e40af;
+            font-weight: 600;
+            margin-top: 6px;
+        }
+
+        .box { border: 1px solid #cbd5e1; border-radius: 10px; padding: 14px; margin-bottom: 14px; text-align: center; background: #fff; }
         input[type="text"] { padding: 10px; font-size: 16px; border: 1px solid #94a3b8; border-radius: 8px; width: 58%; text-align: center; letter-spacing: 3px; font-weight: bold; }
         button { padding: 10px 16px; font-size: 14px; border: none; border-radius: 8px; background: #2563eb; color: white; cursor: pointer; font-weight: 600; transition: 0.2s; }
         button:hover { background: #1d4ed8; }
         button:disabled { background: #94a3b8; cursor: not-allowed; }
-        .code-display { font-size: 32px; font-weight: 800; color: #dc2626; letter-spacing: 6px; margin: 10px 0; }
+        .btn-chat-code { background: #059669; width: 100%; font-size: 15px; padding: 11px; }
+        .btn-chat-code:hover { background: #047857; }
+
+        .code-panel { display: none; background: #fef2f2; border: 1px solid #fecaca; border-radius: 10px; padding: 12px; margin-bottom: 14px; text-align: center; }
+        .code-display { font-size: 34px; font-weight: 800; color: #dc2626; letter-spacing: 6px; margin: 6px 0; }
         
         #workspace { display: none; }
         .conn-badge { font-size: 12px; padding: 4px 10px; border-radius: 20px; font-weight: bold; background: #dcfce7; color: #15803d; }
-        #chat-box { height: 220px; overflow-y: auto; border: 1px solid #cbd5e1; border-radius: 10px; padding: 10px; margin-bottom: 10px; background: #f8fafc; text-align: left; }
-        .msg { margin: 6px 0; padding: 8px 12px; border-radius: 14px; max-width: 80%; word-wrap: break-word; font-size: 14px; line-height: 1.4; }
-        .msg.me { background: #2563eb; color: white; margin-left: auto; border-bottom-right-radius: 4px; }
-        .msg.peer { background: #e2e8f0; color: #0f172a; margin-right: auto; border-bottom-left-radius: 4px; }
-        .msg.sys { background: transparent; color: #64748b; font-style: italic; text-align: center; max-width: 100%; font-size: 12px; }
+        #chat-box { height: 230px; overflow-y: auto; border: 1px solid #cbd5e1; border-radius: 10px; padding: 10px; margin-bottom: 10px; background: #f8fafc; text-align: left; }
+        
+        .msg-row { margin: 8px 0; display: flex; flex-direction: column; }
+        .msg-sender { font-size: 11px; color: #64748b; margin-bottom: 2px; font-weight: 600; }
+        .msg-row.me { align-items: flex-end; }
+        .msg-row.peer { align-items: flex-start; }
+        .msg { padding: 8px 12px; border-radius: 14px; max-width: 82%; word-wrap: break-word; font-size: 14px; line-height: 1.4; }
+        .msg.me { background: #2563eb; color: white; border-bottom-right-radius: 4px; }
+        .msg.peer { background: #e2e8f0; color: #0f172a; border-bottom-left-radius: 4px; }
+        .msg.sys { background: transparent; color: #64748b; font-style: italic; text-align: center; max-width: 100%; font-size: 12px; align-self: center; }
         
         .chat-input { display: flex; gap: 8px; }
         .chat-input input { flex: 1; text-align: left; letter-spacing: normal; font-weight: normal; }
         
-        /* Khu vực gửi file và hiển thị % Upload / Download */
+        /* Khu vực gửi file & thanh % Upload / Download */
         .file-area { margin-top: 14px; padding-top: 14px; border-top: 1px dashed #cbd5e1; }
-        .file-controls { display: flex; gap: 8px; align-items: center; }
-        .file-controls input[type="file"] { flex: 1; font-size: 13px; }
+        .btn-add-more { background: #eff6ff; color: #1d4ed8; border: 1px solid #93c5fd; width: 100%; font-weight: 700; }
+        .btn-add-more:hover { background: #dbeafe; }
         
         .progress-wrapper { margin-top: 12px; display: none; background: #f1f5f9; padding: 10px; border-radius: 8px; border: 1px solid #e2e8f0; }
         .progress-header { display: flex; justify-content: space-between; font-size: 13px; font-weight: 700; margin-bottom: 5px; }
@@ -91,33 +136,25 @@ HTML_TEMPLATE = """
     <!-- Hình minh họa 2 Folder chuyển dữ liệu cho nhau -->
     <div class="header-banner">
         <svg class="folder-svg" viewBox="0 0 360 110" xmlns="http://w3.org">
-            <!-- Nền nhẹ -->
             <rect x="5" y="5" width="350" height="100" rx="12" fill="#eff6ff" stroke="#bfdbfe" stroke-width="1.5"/>
-            
-            <!-- Folder Trái (Máy Gửi) -->
             <g transform="translate(30, 22)">
                 <path d="M0,10 Q0,4 6,4 L28,4 L35,12 L74,12 Q80,12 80,18 L80,58 Q80,64 74,64 L6,64 Q0,64 0,58 Z" fill="#f59e0b"/>
                 <path d="M0,18 L80,18 L80,58 Q80,64 74,64 L6,64 Q0,64 0,58 Z" fill="#fbbf24"/>
                 <rect x="14" y="26" width="52" height="6" rx="3" fill="#fef3c7"/>
                 <rect x="14" y="37" width="36" height="6" rx="3" fill="#fef3c7"/>
-                <text x="40" y="78" font-size="11" font-weight="bold" fill="#1e293b" text-anchor="middle">Thiết bị A</text>
+                <text x="40" y="78" font-size="11" font-weight="bold" fill="#1e293b" text-anchor="middle">Máy Gửi</text>
             </g>
-
-            <!-- Luồng truyền dữ liệu ở giữa -->
             <line x1="125" y1="54" x2="235" y2="54" stroke="#93c5fd" stroke-width="3" stroke-dasharray="6,4"/>
-            <!-- Gói tin chạy động -->
             <g class="anim-packet">
                 <rect x="125" y="42" width="22" height="24" rx="4" fill="#2563eb"/>
                 <path d="M131,49 L141,49 M131,54 L141,54 M131,59 L137,59" stroke="white" stroke-width="2" stroke-linecap="round"/>
             </g>
-            <text x="180" y="30" font-size="10" font-weight="bold" fill="#2563eb" text-anchor="middle">INTERNET / 4G / WIFI</text>
-
-            <!-- Folder Phải (Máy Nhận) -->
+            <text x="180" y="30" font-size="10" font-weight="bold" fill="#2563eb" text-anchor="middle">NHÓM TỐI ĐA 10 MÁY</text>
             <g transform="translate(250, 22)">
                 <path d="M0,10 Q0,4 6,4 L28,4 L35,12 L74,12 Q80,12 80,18 L80,58 Q80,64 74,64 L6,64 Q0,64 0,58 Z" fill="#0284c7"/>
                 <path d="M0,18 L80,18 L80,58 Q80,64 74,64 L6,64 Q0,64 0,58 Z" fill="#38bdf8"/>
                 <path d="M32,38 L38,45 L50,32" fill="none" stroke="white" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
-                <text x="40" y="78" font-size="11" font-weight="bold" fill="#1e293b" text-anchor="middle">Thiết bị B</text>
+                <text x="40" y="78" font-size="11" font-weight="bold" fill="#1e293b" text-anchor="middle">Các Máy Nhận</text>
             </g>
         </svg>
 
@@ -125,44 +162,50 @@ HTML_TEMPLATE = """
         <div class="rainbow-text">✨ NGuyễn Huy Lê xin chào các bạn ✨</div>
     </div>
 
-    <h2>⚡ Truyền Dữ Liệu & Chat Đa Mạng</h2>
+    <h2>⚡ Truyền Dữ Liệu & Chat Nhóm (Tối đa 10 người)</h2>
 
-    <!-- Màn hình kết nối -->
+    <!-- Màn hình chính -->
     <div id="setup-screen">
-        <div class="box">
-            <p style="margin-top:0; font-size:14px; color:#475569;">Bước 1: Tạo mã kết nối trên thiết bị thứ nhất</p>
-            <button onclick="createRoom()">Tạo Mã 6 Số</button>
-            <div id="created-code" class="code-display"></div>
-            <p id="status-text" style="color: #2563eb; font-size: 13px; margin-bottom:0;"></p>
+        <!-- Ô dấu + bấm vào để chọn file up lên -->
+        <div class="plus-upload-box" onclick="document.getElementById('initial-file-input').click()">
+            <div class="plus-circle">+</div>
+            <div style="font-size: 16px; font-weight: 700; color: #1e3a8a;">Bấm vào dấu + để chọn file gửi đi</div>
+            <div style="font-size: 12px; color: #475569; margin-top: 4px;">Hỗ trợ chọn nhiều file • Gửi đồng loạt cho tối đa 10 người</div>
+            <div id="queued-files-info" class="selected-files-list"></div>
+            <input type="file" id="initial-file-input" multiple style="display: none;" onchange="handleInitialFiles(this.files)">
         </div>
 
+        <!-- Ô ngay dưới: Tạo mã để nhắn tin -->
         <div class="box">
-            <p style="margin-top:0; font-size:14px; color:#475569;">Bước 2: Nhập mã trên thiết bị thứ hai (Khác mạng Wi-Fi/4G đều được)</p>
+            <button class="btn-chat-code" onclick="createChatOnlyRoom()">💬 Tạo Mã Nhắn Tin & Chia Sẻ Nhóm (10 người)</button>
+        </div>
+
+        <!-- Ô nhập mã để nhận file / vào chat -->
+        <div class="box">
+            <p style="margin-top:0; font-size:14px; color:#475569; font-weight: 600;">Nhập Mã 6 Số Để Nhận File hoặc Vào Phòng Chat</p>
             <input type="text" id="room-input" maxlength="6" placeholder="Nhập 6 số">
-            <button onclick="joinRoom()">Kết Nối</button>
+            <button onclick="joinRoom()">Vào Phòng</button>
         </div>
     </div>
 
-    <!-- Màn hình làm việc sau khi kết nối -->
+    <!-- Màn hình phòng làm việc (Vào thẳng phòng ngay khi tạo mã hoặc nhập mã) -->
     <div id="workspace">
-        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px;">
-            <span id="conn-mode" class="conn-badge">● Đang thiết lập đường truyền...</span>
-            <span style="font-size: 13px; color: #475569;">Mã phòng: <b id="active-room" style="color:#dc2626;"></b></span>
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; background: #f8fafc; padding: 8px 12px; border-radius: 8px; border: 1px solid #e2e8f0;">
+            <span id="conn-mode" class="conn-badge">● Đang có: 1/10 người</span>
+            <span style="font-size: 14px; color: #1e293b;">Mã phòng: <b id="active-room" style="color:#dc2626; font-size: 18px; letter-spacing: 2px;"></b></span>
         </div>
 
         <div id="chat-box"></div>
 
         <div class="chat-input">
-            <input type="text" id="msg-input" placeholder="Nhập tin nhắn trao đổi..." onkeypress="if(event.key==='Enter') sendMessage()">
+            <input type="text" id="msg-input" placeholder="Nhập tin nhắn gửi cả nhóm..." onkeypress="if(event.key==='Enter') sendMessage()">
             <button onclick="sendMessage()">Gửi</button>
         </div>
 
-        <!-- Khu vực chọn file & hiển thị % Upload / Download -->
+        <!-- Khu vực gửi thêm file & hiển thị % Upload / Download -->
         <div class="file-area">
-            <div class="file-controls">
-                <input type="file" id="file-input">
-                <button onclick="sendFile()" id="send-file-btn">Gửi File</button>
-            </div>
+            <button class="btn-add-more" id="btn-send-more" onclick="document.getElementById('more-file-input').click()">➕ Bấm để chọn & gửi file cho cả nhóm</button>
+            <input type="file" id="more-file-input" multiple style="display: none;" onchange="enqueueAndSendFiles(this.files)">
 
             <!-- Thanh % ĐẨY LÊN (UPLOAD) -->
             <div id="upload-box" class="progress-wrapper">
@@ -190,220 +233,143 @@ HTML_TEMPLATE = """
 <script>
     const socket = io();
     let roomCode = '';
-    let peerConnection;
-    let dataChannel;
-    let isInitiator = false;
-    let useRelayFallback = false;
+    let myName = '';
+    let memberCount = 1;
+    let pendingFiles = [];
+    let isSending = false;
 
-    // Cấu hình STUN + TURN đa mạng (Xuyên Wi-Fi, 4G/5G, NAT nghiêm ngặt)
-    const rtcConfig = {
-        iceServers: [
-            { urls: 'stun:google.com' },
-            { urls: 'stun:google.com' },
-            { urls: 'stun:google.com' },
-            { urls: 'stun:twilio.com' },
-            {
-                urls: 'turn:openrelay.metered.ca:80',
-                username: 'openrelayproject',
-                credential: 'openrelayproject'
-            },
-            {
-                urls: 'turn:openrelay.metered.ca:443',
-                username: 'openrelayproject',
-                credential: 'openrelayproject'
-            },
-            {
-                urls: 'turn:openrelay.metered.ca:443?transport=tcp',
-                username: 'openrelayproject',
-                credential: 'openrelayproject'
-            }
-        ],
-        iceCandidatePoolSize: 10
-    };
-
-    function createRoom() {
+    // Khi bấm dấu + chọn file ở màn hình đầu
+    function handleInitialFiles(fileList) {
+        if (!fileList || fileList.length === 0) return;
+        pendingFiles = Array.from(fileList);
         socket.emit('create_room');
     }
 
-    socket.on('room_created', (data) => {
+    // Khi bấm nút Tạo Mã Nhắn Tin
+    function createChatOnlyRoom() {
+        pendingFiles = [];
+        socket.emit('create_room');
+    }
+
+    socket.on('room_joined_success', (data) => {
         roomCode = data.room;
-        isInitiator = true;
-        document.getElementById('created-code').innerText = roomCode;
-        document.getElementById('status-text').innerText = 'Đang chờ thiết bị kia nhập mã (hỗ trợ mọi mạng)...';
+        myName = data.your_name;
+        memberCount = data.count;
+
+        document.getElementById('setup-screen').style.display = 'none';
+        document.getElementById('workspace').style.display = 'block';
+        document.getElementById('active-room').innerText = roomCode;
+        updateMemberBadge(memberCount);
+
+        appendSysMsg(`Bạn đã vào phòng ${roomCode} với tên "${myName}". Chia sẻ mã này cho tối đa 10 người cùng vào!`);
+        if (pendingFiles.length > 0) {
+            appendSysMsg(`Đã xếp hàng ${pendingFiles.length} file. File sẽ tự động gửi ngay khi có người thứ 2 vào phòng!`);
+        }
     });
 
     function joinRoom() {
         const code = document.getElementById('room-input').value.trim();
         if (code.length !== 6) return alert('Vui lòng nhập đủ 6 chữ số!');
-        roomCode = code;
-        isInitiator = false;
-        socket.emit('join_room', { room: roomCode });
+        socket.emit('join_room', { room: code });
     }
 
     socket.on('error_msg', (data) => alert(data.msg));
 
-    function openWorkspaceUI(modeText) {
-        document.getElementById('setup-screen').style.display = 'none';
-        document.getElementById('workspace').style.display = 'block';
-        document.getElementById('active-room').innerText = roomCode;
-        document.getElementById('conn-mode').innerText = modeText;
-    }
-
-    socket.on('peer_joined', async () => {
-        if (isInitiator) {
-            openWorkspaceUI('● Đang bắt tay xuyên mạng...');
-            initWebRTC();
-            const offer = await peerConnection.createOffer();
-            await peerConnection.setLocalDescription(offer);
-            socket.emit('signal', { room: roomCode, signal: { sdp: offer } });
-            startFallbackTimer();
+    socket.on('room_update', (data) => {
+        memberCount = data.count;
+        updateMemberBadge(memberCount);
+        if (data.notice) {
+            appendSysMsg(data.notice);
+        }
+        // Nếu có người mới vào và máy mình đang có file chờ gửi thì tự động gửi ngay
+        if (memberCount >= 2 && pendingFiles.length > 0 && !isSending) {
+            processFileQueue();
         }
     });
 
-    socket.on('joined_success', () => {
-        openWorkspaceUI('● Đang bắt tay xuyên mạng...');
-        initWebRTC();
-        startFallbackTimer();
-    });
-
-    // Nếu sau 6 giây mạng chặn P2P quá chặt, tự động bật chế độ truyền qua Server Relay
-    function startFallbackTimer() {
-        setTimeout(() => {
-            if (!dataChannel || dataChannel.readyState !== 'open') {
-                useRelayFallback = true;
-                document.getElementById('conn-mode').innerText = '● Đã kết nối (Chế độ Xuyên Tường Lửa)';
-                appendChat('Đã kích hoạt đường truyền dự phòng xuyên tường lửa!', 'sys');
-            }
-        }, 6000);
+    function updateMemberBadge(count) {
+        document.getElementById('conn-mode').innerText = `● Nhóm: ${count}/10 người`;
     }
 
-    socket.on('signal', async (data) => {
-        const sig = data.signal;
-        if (sig.sdp) {
-            await peerConnection.setRemoteDescription(new RTCSessionDescription(sig.sdp));
-            if (sig.sdp.type === 'offer') {
-                const answer = await peerConnection.createAnswer();
-                await peerConnection.setLocalDescription(answer);
-                socket.emit('signal', { room: roomCode, signal: { sdp: answer } });
-            }
-        } else if (sig.candidate) {
-            try {
-                await peerConnection.addIceCandidate(new RTCIceCandidate(sig.candidate));
-            } catch (e) {}
-        }
-    });
-
-    function initWebRTC() {
-        peerConnection = new RTCPeerConnection(rtcConfig);
-
-        peerConnection.onicecandidate = (event) => {
-            if (event.candidate) {
-                socket.emit('signal', { room: roomCode, signal: { candidate: event.candidate } });
-            }
-        };
-
-        if (isInitiator) {
-            dataChannel = peerConnection.createDataChannel('transfer', { ordered: true });
-            setupDataChannel();
-        } else {
-            peerConnection.ondatachannel = (event) => {
-                dataChannel = event.channel;
-                setupDataChannel();
-            };
-        }
-    }
-
-    function setupDataChannel() {
-        dataChannel.binaryType = 'arraybuffer';
-
-        dataChannel.onopen = () => {
-            useRelayFallback = false;
-            document.getElementById('conn-mode').innerText = '● Đã kết nối trực tiếp P2P (Tốc độ cao)';
-            appendChat('Hai thiết bị đã thông mạng trực tiếp!', 'sys');
-        };
-
-        dataChannel.onmessage = (event) => {
-            handleIncomingData(event.data);
-        };
-    }
-
-    // Lắng nghe dữ liệu nếu chạy qua chế độ Relay dự phòng
-    socket.on('relay_data', (payload) => {
-        if (useRelayFallback) {
-            handleIncomingData(payload);
-        }
-    });
-
-    function transmitData(data) {
-        if (dataChannel && dataChannel.readyState === 'open' && !useRelayFallback) {
-            dataChannel.send(data);
-        } else {
-            socket.emit('relay_data', { room: roomCode, payload: data });
-        }
-    }
-
-    // Biến xử lý nhận file (Download)
+    // Nhận dữ liệu nhóm (Chat hoặc File) từ người khác trong phòng
     let incomingFileInfo = null;
     let receivedBuffers = [];
     let receivedSize = 0;
 
-    function handleIncomingData(data) {
-        if (typeof data === 'string') {
-            const msg = JSON.parse(data);
-            if (msg.type === 'chat') {
-                appendChat(msg.text, 'peer');
-            } else if (msg.type === 'file-meta') {
-                incomingFileInfo = msg;
-                receivedBuffers = [];
-                receivedSize = 0;
+    socket.on('group_message', (data) => {
+        appendChat(data.text, 'peer', data.sender);
+    });
 
-                // Hiện thanh % Download
-                document.getElementById('download-box').style.display = 'block';
-                document.getElementById('download-percent').innerText = '0%';
-                document.getElementById('download-bar').style.width = '0%';
-                document.getElementById('download-info').innerText = `File: ${msg.name} (${formatBytes(msg.size)})`;
-            }
-        } else {
-            // Nhận từng gói dữ liệu (ArrayBuffer hoặc Uint8Array)
-            const chunk = data instanceof ArrayBuffer ? data : new Uint8Array(data).buffer;
-            receivedBuffers.push(chunk);
-            receivedSize += chunk.byteLength;
+    socket.on('group_file_meta', (meta) => {
+        incomingFileInfo = meta;
+        receivedBuffers = [];
+        receivedSize = 0;
 
-            // Tính và cập nhật % Download
-            const percent = Math.min(100, Math.round((receivedSize / incomingFileInfo.size) * 100));
-            document.getElementById('download-percent').innerText = `${percent}%`;
-            document.getElementById('download-bar').style.width = `${percent}%`;
+        document.getElementById('download-box').style.display = 'block';
+        document.getElementById('download-percent').innerText = '0%';
+        document.getElementById('download-bar').style.width = '0%';
+        document.getElementById('download-info').innerText = `Từ ${meta.sender}: ${meta.name} (${formatBytes(meta.size)})`;
+    });
 
-            if (receivedSize >= incomingFileInfo.size) {
-                const blob = new Blob(receivedBuffers);
-                const url = URL.createObjectURL(blob);
-                const a = document.createElement('a');
-                a.href = url;
-                a.download = incomingFileInfo.name;
-                document.body.appendChild(a);
-                a.click();
-                a.remove();
+    socket.on('group_file_chunk', (data) => {
+        if (!incomingFileInfo) return;
+        const chunk = data instanceof ArrayBuffer ? data : new Uint8Array(data).buffer;
+        receivedBuffers.push(chunk);
+        receivedSize += chunk.byteLength;
 
-                appendChat(`⬇️ Đã tải xuống xong: ${incomingFileInfo.name}`, 'sys');
-                document.getElementById('download-info').innerText = `Hoàn tất 100%: ${incomingFileInfo.name}`;
-                receivedBuffers = [];
-            }
+        const percent = Math.min(100, Math.round((receivedSize / incomingFileInfo.size) * 100));
+        document.getElementById('download-percent').innerText = `${percent}%`;
+        document.getElementById('download-bar').style.width = `${percent}%`;
+
+        if (receivedSize >= incomingFileInfo.size) {
+            const blob = new Blob(receivedBuffers);
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = incomingFileInfo.name;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+
+            appendSysMsg(`⬇️ Đã tải xuống xong file "${incomingFileInfo.name}" từ ${incomingFileInfo.sender}`);
+            document.getElementById('download-info').innerText = `Hoàn tất 100%: ${incomingFileInfo.name}`;
+            receivedBuffers = [];
+            incomingFileInfo = null;
         }
-    }
+    });
 
     function sendMessage() {
         const input = document.getElementById('msg-input');
         const text = input.value.trim();
         if (!text) return;
-        transmitData(JSON.stringify({ type: 'chat', text: text }));
-        appendChat(text, 'me');
+        socket.emit('group_message', { room: roomCode, text: text });
+        appendChat(text, 'me', myName);
         input.value = '';
     }
 
-    function appendChat(text, sender) {
+    function appendChat(text, type, senderName) {
+        const box = document.getElementById('chat-box');
+        const row = document.createElement('div');
+        row.className = `msg-row ${type}`;
+
+        const label = document.createElement('div');
+        label.className = 'msg-sender';
+        label.innerText = type === 'me' ? `${senderName} (Bạn)` : senderName;
+
+        const bubble = document.createElement('div');
+        bubble.className = `msg ${type}`;
+        bubble.innerText = text;
+
+        row.appendChild(label);
+        row.appendChild(bubble);
+        box.appendChild(row);
+        box.scrollTop = box.scrollHeight;
+    }
+
+    function appendSysMsg(text) {
         const box = document.getElementById('chat-box');
         const div = document.createElement('div');
-        div.className = `msg ${sender}`;
+        div.className = 'msg sys';
         div.innerText = text;
         box.appendChild(div);
         box.scrollTop = box.scrollHeight;
@@ -417,53 +383,61 @@ HTML_TEMPLATE = """
         return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i];
     }
 
-    function sendFile() {
-        const fileInput = document.getElementById('file-input');
-        const file = fileInput.files[0];
-        if (!file) return alert('Hãy chọn một file để gửi!');
+    function enqueueAndSendFiles(fileList) {
+        if (!fileList || fileList.length === 0) return;
+        pendingFiles.push(...Array.from(fileList));
+        document.getElementById('more-file-input').value = '';
+        if (memberCount < 2) {
+            appendSysMsg(`Đã chọn ${pendingFiles.length} file. Đang chờ ít nhất 1 người nữa nhập mã ${roomCode} để bắt đầu đẩy file lên...`);
+        } else {
+            processFileQueue();
+        }
+    }
 
-        const btn = document.getElementById('send-file-btn');
-        btn.disabled = true;
+    function processFileQueue() {
+        if (isSending || pendingFiles.length === 0) return;
+        const nextFile = pendingFiles.shift();
+        sendSingleFile(nextFile);
+    }
 
-        // Hiện thanh % Upload
+    function sendSingleFile(file) {
+        isSending = true;
+        document.getElementById('btn-send-more').disabled = true;
+
         document.getElementById('upload-box').style.display = 'block';
         document.getElementById('upload-percent').innerText = '0%';
         document.getElementById('upload-bar').style.width = '0%';
-        document.getElementById('upload-info').innerText = `File: ${file.name} (${formatBytes(file.size)})`;
+        document.getElementById('upload-info').innerText = `Đang phát cho nhóm: ${file.name} (${formatBytes(file.size)})`;
 
-        // Gửi thông tin mô tả file trước
-        transmitData(JSON.stringify({
-            type: 'file-meta',
+        socket.emit('group_file_meta', {
+            room: roomCode,
             name: file.name,
             size: file.size
-        }));
+        });
 
-        const chunkSize = useRelayFallback ? 32768 : 16384; // 16KB P2P hoặc 32KB Relay
+        const chunkSize = 32768; // 32KB mỗi gói
         let offset = 0;
         const reader = new FileReader();
 
         reader.onload = (e) => {
-            transmitData(e.target.result);
+            socket.emit('group_file_chunk', {
+                room: roomCode,
+                chunk: e.target.result
+            });
             offset += e.target.result.byteLength;
 
-            // Tính và cập nhật % Upload
             const percent = Math.min(100, Math.round((offset / file.size) * 100));
             document.getElementById('upload-percent').innerText = `${percent}%`;
             document.getElementById('upload-bar').style.width = `${percent}%`;
 
             if (offset < file.size) {
-                if (!useRelayFallback && dataChannel && dataChannel.bufferedAmount > 65536) {
-                    setTimeout(() => readSlice(offset), 40);
-                } else if (useRelayFallback) {
-                    setTimeout(() => readSlice(offset), 15);
-                } else {
-                    readSlice(offset);
-                }
+                setTimeout(() => readSlice(offset), 15);
             } else {
-                btn.disabled = false;
-                appendChat(`⬆️ Đã đẩy lên xong: ${file.name}`, 'sys');
+                isSending = false;
+                document.getElementById('btn-send-more').disabled = false;
+                appendSysMsg(`⬆️ Đã đẩy lên xong "${file.name}" cho cả nhóm!`);
                 document.getElementById('upload-info').innerText = `Hoàn tất 100%: ${file.name}`;
-                fileInput.value = '';
+                setTimeout(processFileQueue, 300);
             }
         };
 
@@ -487,33 +461,88 @@ def handle_create():
     code = str(random.randint(100000, 999999))
     while code in rooms:
         code = str(random.randint(100000, 999999))
-    rooms[code] = 1
+    member_name = "Thành viên 1"
+    rooms[code] = {
+        'members': {request.sid: member_name},
+        'counter': 1
+    }
     join_room(code)
-    emit('room_created', {'room': code})
+    emit('room_joined_success', {
+        'room': code,
+        'your_name': member_name,
+        'count': 1
+    })
 
 @socketio.on('join_room')
 def handle_join(data):
     code = data.get('room')
     if code not in rooms:
-        emit('error_msg', {'msg': 'Mã phòng không tồn tại hoặc đã hết hạn!'})
+        emit('error_msg', {'msg': 'Mã phòng không tồn tại hoặc đã kết thúc!'})
         return
-    if rooms[code] >= 2:
-        emit('error_msg', {'msg': 'Phòng đã đủ 2 người!'})
+    if len(rooms[code]['members']) >= MAX_USERS:
+        emit('error_msg', {'msg': f'Phòng đã đầy ({MAX_USERS}/{MAX_USERS} người)!'})
         return
-    rooms[code] += 1
+
+    rooms[code]['counter'] += 1
+    member_name = f"Thành viên {rooms[code]['counter']}"
+    rooms[code]['members'][request.sid] = member_name
     join_room(code)
-    emit('joined_success')
-    emit('peer_joined', to=code, include_self=False)
 
-@socketio.on('signal')
-def handle_signal(data):
-    code = data.get('room')
-    emit('signal', {'signal': data.get('signal')}, to=code, include_self=False)
+    count = len(rooms[code]['members'])
+    emit('room_joined_success', {
+        'room': code,
+        'your_name': member_name,
+        'count': count
+    })
+    emit('room_update', {
+        'count': count,
+        'notice': f'➕ {member_name} đã tham gia phòng.'
+    }, to=code, include_self=False)
 
-@socketio.on('relay_data')
-def handle_relay(data):
+@socketio.on('group_message')
+def handle_group_msg(data):
     code = data.get('room')
-    emit('relay_data', data.get('payload'), to=code, include_self=False)
+    if code in rooms and request.sid in rooms[code]['members']:
+        sender = rooms[code]['members'][request.sid]
+        emit('group_message', {
+            'sender': sender,
+            'text': data.get('text')
+        }, to=code, include_self=False)
+
+@socketio.on('group_file_meta')
+def handle_file_meta(data):
+    code = data.get('room')
+    if code in rooms and request.sid in rooms[code]['members']:
+        sender = rooms[code]['members'][request.sid]
+        emit('group_file_meta', {
+            'sender': sender,
+            'name': data.get('name'),
+            'size': data.get('size')
+        }, to=code, include_self=False)
+
+@socketio.on('group_file_chunk')
+def handle_file_chunk(data):
+    code = data.get('room')
+    if code in rooms:
+        emit('group_file_chunk', data.get('chunk'), to=code, include_self=False)
+
+@socketio.on('disconnect')
+def handle_disconnect():
+    sid = request.sid
+    empty_rooms = []
+    for code, info in rooms.items():
+        if sid in info['members']:
+            left_name = info['members'].pop(sid)
+            count = len(info['members'])
+            if count == 0:
+                empty_rooms.append(code)
+            else:
+                emit('room_update', {
+                    'count': count,
+                    'notice': f'➖ {left_name} đã rời khỏi phòng.'
+                }, to=code)
+    for code in empty_rooms:
+        del rooms[code]
 
 if __name__ == '__main__':
     port = int(os.environ.get('PORT', 5000))
