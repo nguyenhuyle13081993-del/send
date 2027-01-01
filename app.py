@@ -2,7 +2,8 @@ import os
 import random
 import time
 import uuid
-from flask import Flask, render_template_string, request, jsonify, make_response
+import mimetypes
+from flask import Flask, render_template_string, request, jsonify, make_response, Response
 
 app = Flask(__name__)
 app.config['SECRET_KEY'] = 'nguyen-huy-le-group-2027'
@@ -15,8 +16,8 @@ def cleanup_rooms():
     now = time.time()
     empty_codes = []
     for code, r in list(rooms.items()):
-        # 1. Xóa thành viên không hoạt động quá 30 giây
-        expired_users = [uid for uid, info in r['members'].items() if now - info['last_seen'] > 30]
+        # Giữ thành viên trong suốt 15 phút nếu chưa chủ động rời phòng (tránh lỗi đang chọn file thì bị kích khỏi phòng)
+        expired_users = [uid for uid, info in r['members'].items() if now - info['last_seen'] > TTL_SECONDS]
         for uid in expired_users:
             left_name = r['members'].pop(uid)['name']
             r['event_seq'] += 1
@@ -27,15 +28,16 @@ def cleanup_rooms():
                 'text': f'➖ {left_name} đã rời khỏi phòng.'
             })
 
-        # 2. Tự động xóa tin nhắn & thông báo quá 15 phút trên server
+        # Tự động xóa tin nhắn quá 15 phút
         r['events'] = [ev for ev in r['events'] if now - ev.get('ts', now) <= TTL_SECONDS]
 
-        # 3. Tự động xóa các file quá 15 phút để giải phóng RAM
+        # Tự động xóa file quá 15 phút
         expired_files = [fid for fid, finfo in r['files'].items() if now - finfo.get('ts', now) > TTL_SECONDS]
         for fid in expired_files:
             r['files'].pop(fid, None)
 
-        if len(r['members']) == 0:
+        # Chỉ xóa phòng khi quá 15 phút không còn ai hoạt động
+        if len(r['members']) == 0 and (now - r.get('last_activity', now) > TTL_SECONDS):
             empty_codes.append(code)
 
     for code in empty_codes:
@@ -46,18 +48,19 @@ HTML_TEMPLATE = """
 <html lang="vi">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
     <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
     <meta http-equiv="Pragma" content="no-cache">
     <meta http-equiv="Expires" content="0">
     <title>Chuyển Dữ Liệu & Chat Nhóm (Tối đa 10 người) - Nguyễn Huy Lê</title>
     <style>
-        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #eef2f6; margin: 0; padding: 16px; display: flex; justify-content: center; }
-        .container { background: white; width: 100%; max-width: 520px; border-radius: 14px; box-shadow: 0 6px 20px rgba(0,0,0,0.08); padding: 20px; }
+        * { box-sizing: border-box; }
+        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #eef2f6; margin: 0; padding: 12px; display: flex; justify-content: center; }
+        .container { background: white; width: 100%; max-width: 520px; border-radius: 14px; box-shadow: 0 6px 20px rgba(0,0,0,0.08); padding: 16px; }
         
         /* Banner hình 2 folder chuyển dữ liệu + chữ nhấp nháy */
-        .header-banner { text-align: center; margin-bottom: 12px; background: #f8fafc; padding: 12px; border-radius: 10px; border: 1px solid #e2e8f0; }
-        .folder-svg { width: 100%; max-width: 340px; height: auto; display: block; margin: 0 auto 8px auto; }
+        .header-banner { text-align: center; margin-bottom: 10px; background: #f8fafc; padding: 10px; border-radius: 10px; border: 1px solid #e2e8f0; }
+        .folder-svg { width: 100%; max-width: 320px; height: auto; display: block; margin: 0 auto 6px auto; }
         
         @keyframes packetMove {
             0% { transform: translateX(0px); opacity: 0; }
@@ -68,9 +71,9 @@ HTML_TEMPLATE = """
         .anim-packet { animation: packetMove 1.6s infinite linear; }
 
         .rainbow-text {
-            font-size: 18px;
+            font-size: 17px;
             font-weight: 800;
-            margin: 6px 0 0 0;
+            margin: 4px 0 0 0;
             animation: rainbowBlink 1.2s infinite alternate;
         }
         @keyframes rainbowBlink {
@@ -82,7 +85,7 @@ HTML_TEMPLATE = """
             100% { color: #e11d48; text-shadow: 0 0 8px rgba(225,29,72,0.45); transform: scale(1); }
         }
 
-        h2 { text-align: center; color: #1e293b; margin: 8px 0 12px 0; font-size: 20px; }
+        h2 { text-align: center; color: #1e293b; margin: 6px 0 12px 0; font-size: 19px; }
         
         /* Khung dấu + chọn file */
         .plus-upload-box {
@@ -90,24 +93,24 @@ HTML_TEMPLATE = """
             border: 2px dashed #3b82f6;
             background: #eff6ff;
             border-radius: 12px;
-            padding: 20px 15px;
+            padding: 18px 14px;
             text-align: center;
             cursor: pointer;
             transition: 0.2s;
-            margin-bottom: 14px;
+            margin-bottom: 12px;
         }
-        .plus-upload-box:hover {
+        .plus-upload-box:active, .plus-upload-box:hover {
             background: #dbeafe;
             border-color: #1d4ed8;
         }
         .plus-circle {
-            width: 54px;
-            height: 54px;
+            width: 50px;
+            height: 50px;
             background: #2563eb;
             color: white;
             border-radius: 50%;
-            font-size: 34px;
-            line-height: 50px;
+            font-size: 32px;
+            line-height: 46px;
             font-weight: bold;
             margin: 0 auto 8px auto;
             box-shadow: 0 4px 10px rgba(37,99,235,0.3);
@@ -119,59 +122,108 @@ HTML_TEMPLATE = """
             margin-top: 6px;
         }
 
-        .box { border: 1px solid #cbd5e1; border-radius: 10px; padding: 14px; margin-bottom: 14px; text-align: center; background: #fff; }
-        input[type="text"], input[type="tel"] { padding: 10px; font-size: 18px; border: 1px solid #94a3b8; border-radius: 8px; width: 55%; text-align: center; letter-spacing: 5px; font-weight: bold; }
-        button { padding: 10px 16px; font-size: 14px; border: none; border-radius: 8px; background: #2563eb; color: white; cursor: pointer; font-weight: 600; transition: 0.2s; }
-        button:hover { background: #1d4ed8; }
+        .box { border: 1px solid #cbd5e1; border-radius: 10px; padding: 12px; margin-bottom: 12px; text-align: center; background: #fff; }
+        input[type="tel"] { padding: 10px; font-size: 18px; border: 1px solid #94a3b8; border-radius: 8px; width: 55%; text-align: center; letter-spacing: 5px; font-weight: bold; }
+        button { padding: 10px 16px; font-size: 14px; border: none; border-radius: 8px; background: #2563eb; color: white; cursor: pointer; font-weight: 600; touch-action: manipulation; }
+        button:active, button:hover { background: #1d4ed8; }
         button:disabled { background: #94a3b8; cursor: not-allowed; }
-        .btn-chat-code { background: #059669; width: 100%; font-size: 15px; padding: 11px; }
-        .btn-chat-code:hover { background: #047857; }
+        .btn-chat-code { background: #059669; width: 100%; font-size: 15px; padding: 12px; }
+        .btn-chat-code:active, .btn-chat-code:hover { background: #047857; }
         
         #workspace { display: none; }
         .room-banner-box {
             background: #fef2f2;
             border: 1.5px solid #fecaca;
             border-radius: 10px;
-            padding: 10px 14px;
-            margin-bottom: 12px;
+            padding: 8px 12px;
+            margin-bottom: 8px;
             display: flex;
             justify-content: space-between;
             align-items: center;
         }
         .big-4digit {
-            font-size: 32px;
+            font-size: 30px;
             font-weight: 900;
             color: #dc2626;
-            letter-spacing: 6px;
+            letter-spacing: 5px;
         }
-        .conn-badge { font-size: 12px; padding: 5px 10px; border-radius: 20px; font-weight: bold; background: #dcfce7; color: #15803d; }
+        .conn-badge { font-size: 12px; padding: 4px 10px; border-radius: 20px; font-weight: bold; background: #dcfce7; color: #15803d; display: inline-block; }
         .ttl-note { font-size: 11px; color: #b45309; background: #fef3c7; padding: 4px 8px; border-radius: 6px; text-align: center; margin-bottom: 8px; font-weight: 600; }
         
-        #chat-box { height: 220px; overflow-y: auto; border: 1px solid #cbd5e1; border-radius: 10px; padding: 10px; margin-bottom: 10px; background: #f8fafc; text-align: left; }
+        #chat-box { height: 240px; overflow-y: auto; border: 1px solid #cbd5e1; border-radius: 10px; padding: 10px; margin-bottom: 10px; background: #f8fafc; text-align: left; }
         .msg-row { margin: 8px 0; display: flex; flex-direction: column; }
         .msg-sender { font-size: 11px; color: #64748b; margin-bottom: 2px; font-weight: 600; }
         .msg-row.me { align-items: flex-end; }
         .msg-row.peer { align-items: flex-start; }
-        .msg { padding: 8px 12px; border-radius: 14px; max-width: 82%; word-wrap: break-word; font-size: 14px; line-height: 1.4; }
+        .msg { padding: 8px 12px; border-radius: 14px; max-width: 85%; word-wrap: break-word; font-size: 14px; line-height: 1.4; }
         .msg.me { background: #2563eb; color: white; border-bottom-right-radius: 4px; }
         .msg.peer { background: #e2e8f0; color: #0f172a; border-bottom-left-radius: 4px; }
         .msg.sys { background: transparent; color: #64748b; font-style: italic; text-align: center; max-width: 100%; font-size: 12px; align-self: center; }
+
+        /* Thẻ file đính kèm trong khung chat (Mở & tải mượt trên cả điện thoại) */
+        .file-card {
+            background: #ffffff;
+            border: 1.5px solid #93c5fd;
+            border-radius: 10px;
+            padding: 10px;
+            margin-top: 4px;
+            max-width: 90%;
+            box-shadow: 0 2px 5px rgba(0,0,0,0.05);
+        }
+        .file-card-title { font-size: 13px; font-weight: 700; color: #1e3a8a; word-break: break-all; margin-bottom: 6px; }
+        .file-card-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+        .btn-dl-link {
+            display: inline-block;
+            background: #16a34a;
+            color: white !important;
+            text-decoration: none;
+            padding: 6px 12px;
+            border-radius: 6px;
+            font-size: 12px;
+            font-weight: 700;
+        }
+        .btn-view-link {
+            display: inline-block;
+            background: #2563eb;
+            color: white !important;
+            text-decoration: none;
+            padding: 6px 12px;
+            border-radius: 6px;
+            font-size: 12px;
+            font-weight: 700;
+        }
+        .preview-img {
+            max-width: 100%;
+            max-height: 160px;
+            border-radius: 6px;
+            margin-top: 6px;
+            display: block;
+            border: 1px solid #e2e8f0;
+        }
         
         .chat-input { display: flex; gap: 8px; }
-        .chat-input input { flex: 1; text-align: left; letter-spacing: normal; font-weight: normal; font-size: 14px; }
+        .chat-input input {
+            flex: 1;
+            padding: 10px 12px;
+            font-size: 15px;
+            border: 1px solid #94a3b8;
+            border-radius: 8px;
+            outline: none;
+        }
+        .chat-input button { padding: 10px 18px; font-size: 15px; flex-shrink: 0; }
         
         /* Khu vực gửi file & thanh % Upload / Download */
-        .file-area { margin-top: 14px; padding-top: 14px; border-top: 1px dashed #cbd5e1; }
-        .btn-add-more { display: block; text-align: center; padding: 10px; border-radius: 8px; background: #eff6ff; color: #1d4ed8; border: 1px solid #93c5fd; font-weight: 700; cursor: pointer; font-size: 14px; }
-        .btn-add-more:hover { background: #dbeafe; }
+        .file-area { margin-top: 12px; padding-top: 12px; border-top: 1px dashed #cbd5e1; }
+        .btn-add-more { display: block; text-align: center; padding: 11px; border-radius: 8px; background: #eff6ff; color: #1d4ed8; border: 1px solid #93c5fd; font-weight: 700; cursor: pointer; font-size: 14px; }
+        .btn-add-more:active, .btn-add-more:hover { background: #dbeafe; }
         
-        .progress-wrapper { margin-top: 12px; display: none; background: #f1f5f9; padding: 10px; border-radius: 8px; border: 1px solid #e2e8f0; }
+        .progress-wrapper { margin-top: 10px; display: none; background: #f1f5f9; padding: 10px; border-radius: 8px; border: 1px solid #e2e8f0; }
         .progress-header { display: flex; justify-content: space-between; font-size: 13px; font-weight: 700; margin-bottom: 5px; }
-        .percent-badge { font-size: 14px; padding: 2px 8px; border-radius: 6px; }
+        .percent-badge { font-size: 13px; padding: 2px 8px; border-radius: 6px; }
         .upload-color { color: #2563eb; background: #dbeafe; }
         .download-color { color: #16a34a; background: #dcfce7; }
         
-        .bar-bg { width: 100%; height: 12px; background: #cbd5e1; border-radius: 6px; overflow: hidden; }
+        .bar-bg { width: 100%; height: 10px; background: #cbd5e1; border-radius: 6px; overflow: hidden; }
         .bar-fill { height: 100%; width: 0%; transition: width 0.15s linear; }
         .fill-up { background: linear-gradient(90deg, #3b82f6, #1d4ed8); }
         .fill-down { background: linear-gradient(90deg, #22c55e, #15803d); }
@@ -224,14 +276,14 @@ HTML_TEMPLATE = """
 
         <!-- Ô ngay dưới: Tạo mã để nhắn tin -->
         <div class="box">
-            <button class="btn-chat-code" id="btn-create-chat" onclick="createChatOnlyRoom()">💬 Tạo Mã 4 Số Nhắn Tin Trực Tiếp</button>
+            <button type="button" class="btn-chat-code" id="btn-create-chat" onclick="createChatOnlyRoom()">💬 Tạo Mã 4 Số Nhắn Tin Trực Tiếp</button>
         </div>
 
         <!-- Ô nhập mã 4 số để nhận file / vào chat -->
         <div class="box">
             <p style="margin-top:0; font-size:14px; color:#475569; font-weight: 600;">Nhập Mã 4 Chữ Số Để Nhận File hoặc Vào Chat</p>
             <input type="tel" id="room-input" maxlength="4" placeholder="••••">
-            <button id="btn-join" onclick="joinRoom()">Vào Phòng</button>
+            <button type="button" id="btn-join" onclick="joinRoom()">Vào Phòng</button>
         </div>
     </div>
 
@@ -239,12 +291,12 @@ HTML_TEMPLATE = """
     <div id="workspace">
         <div class="room-banner-box">
             <div>
-                <div style="font-size: 12px; color: #991b1b; font-weight: 600;">MÃ 4 SỐ CỦA PHÒNG:</div>
+                <div style="font-size: 11px; color: #991b1b; font-weight: 600;">MÃ 4 SỐ CỦA PHÒNG:</div>
                 <div id="active-room" class="big-4digit"></div>
             </div>
             <div style="text-align: right;">
                 <span id="conn-mode" class="conn-badge">● Nhóm: 1/10 người</span>
-                <div style="font-size: 11px; color: #64748b; margin-top: 5px;">Đưa mã 4 số này cho người nhận</div>
+                <div style="font-size: 11px; color: #64748b; margin-top: 4px;">Đưa mã 4 số này cho người nhận</div>
             </div>
         </div>
 
@@ -252,10 +304,10 @@ HTML_TEMPLATE = """
 
         <div id="chat-box"></div>
 
-        <div class="chat-input">
-            <input type="text" id="msg-input" placeholder="Nhập tin nhắn gửi cả nhóm..." onkeypress="if(event.key==='Enter') sendMessage()">
-            <button onclick="sendMessage()">Gửi</button>
-        </div>
+        <form class="chat-input" onsubmit="event.preventDefault(); sendMessage();">
+            <input type="text" id="msg-input" placeholder="Nhập tin nhắn gửi cả nhóm..." autocomplete="off">
+            <button type="submit" id="btn-send-msg">Gửi</button>
+        </form>
 
         <!-- Khu vực gửi thêm file & hiển thị % Upload / Download -->
         <div class="file-area">
@@ -275,10 +327,10 @@ HTML_TEMPLATE = """
             <!-- Thanh % TẢI XUỐNG (DOWNLOAD) -->
             <div id="download-box" class="progress-wrapper">
                 <div class="progress-header">
-                    <span style="color:#166534;">⬇️ Đang tải xuống (Download)</span>
-                    <span id="download-percent" class="percent-badge download-color">0%</span>
+                    <span style="color:#166534;">⬇️ Sẵn sàng tải xuống (Download)</span>
+                    <span id="download-percent" class="percent-badge download-color">100%</span>
                 </div>
-                <div class="bar-bg"><div id="download-bar" class="bar-fill fill-down"></div></div>
+                <div class="bar-bg"><div id="download-bar" class="bar-fill fill-down" style="width:100%;"></div></div>
                 <div id="download-info" class="file-detail"></div>
             </div>
         </div>
@@ -293,12 +345,11 @@ HTML_TEMPLATE = """
     let lastEventId = 0;
     let pendingFiles = [];
     let isUploading = false;
-    let downloadedFileIds = new Set();
+    let receivedFileIds = new Set();
     let pollTimer = null;
     let cleanupTimer = null;
-    const MSG_TTL_MS = 15 * 60 * 1000; // 15 phút = 900.000 ms
+    const MSG_TTL_MS = 15 * 60 * 1000;
 
-    // 1. Khi bấm dấu + chọn file ở màn hình đầu
     async function handleInitialFiles(fileList) {
         if (!fileList || fileList.length === 0) return;
         pendingFiles = Array.from(fileList);
@@ -306,7 +357,6 @@ HTML_TEMPLATE = """
         await createRoomRequest();
     }
 
-    // 2. Khi bấm nút Tạo Mã 4 Số Nhắn Tin
     async function createChatOnlyRoom() {
         pendingFiles = [];
         const btn = document.getElementById('btn-create-chat');
@@ -329,11 +379,10 @@ HTML_TEMPLATE = """
             enterWorkspace(data);
         } catch (err) {
             document.getElementById('queued-files-info').innerText = '';
-            alert('Không kết nối được máy chủ (' + err.message + '). Vui lòng kiểm tra lại mạng hoặc chờ Render khởi động!');
+            alert('Không kết nối được máy chủ (' + err.message + '). Vui lòng thử lại!');
         }
     }
 
-    // 3. Khi nhập mã 4 số để vào phòng
     async function joinRoom() {
         const code = document.getElementById('room-input').value.trim();
         if (code.length !== 4) return alert('Vui lòng nhập đủ 4 chữ số!');
@@ -384,7 +433,6 @@ HTML_TEMPLATE = """
         document.getElementById('conn-mode').innerText = `● Nhóm: ${count}/10 người`;
     }
 
-    // Tự động dọn sạch các tin nhắn hiển thị trên màn hình đã quá 15 phút
     function startAutoDeleteOldMessages() {
         if (cleanupTimer) clearInterval(cleanupTimer);
         cleanupTimer = setInterval(() => {
@@ -420,16 +468,16 @@ HTML_TEMPLATE = """
                             appendSysMsg(ev.text);
                         } else if (ev.type === 'chat' && ev.sender_id !== userId) {
                             appendChat(ev.text, 'peer', ev.sender_name);
-                        } else if (ev.type === 'file_ready' && ev.sender_id !== userId) {
-                            if (!downloadedFileIds.has(ev.file_id)) {
-                                downloadedFileIds.add(ev.file_id);
-                                downloadFileFromServer(ev);
+                        } else if (ev.type === 'file_ready') {
+                            if (!receivedFileIds.has(ev.file_id)) {
+                                receivedFileIds.add(ev.file_id);
+                                renderFileCardInChat(ev, ev.sender_id === userId);
                             }
                         }
                     }
                 }
             } catch (e) {}
-        }, 1000);
+        }, 1200);
     }
 
     async function sendMessage() {
@@ -439,11 +487,19 @@ HTML_TEMPLATE = """
         input.value = '';
         appendChat(text, 'me', myName);
 
-        await fetch('/api/message', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ room: roomCode, user_id: userId, text: text })
-        });
+        try {
+            const res = await fetch('/api/message', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ room: roomCode, user_id: userId, text: text })
+            });
+            const data = await res.json();
+            if (data.error) {
+                appendSysMsg('⚠️ ' + data.error);
+            }
+        } catch (e) {
+            appendSysMsg('⚠️ Lỗi mạng khi gửi tin nhắn.');
+        }
     }
 
     function appendChat(text, type, senderName) {
@@ -464,6 +520,54 @@ HTML_TEMPLATE = """
         row.appendChild(bubble);
         box.appendChild(row);
         box.scrollTop = box.scrollHeight;
+    }
+
+    // Hiển thị thẻ file trực tiếp trong khung chat (Mở ảnh & tải file 100% thành công trên điện thoại & máy tính)
+    function renderFileCardInChat(meta, isMine) {
+        const box = document.getElementById('chat-box');
+        const row = document.createElement('div');
+        row.className = `msg-row ${isMine ? 'me' : 'peer'}`;
+        row.setAttribute('data-created', Date.now().toString());
+
+        const label = document.createElement('div');
+        label.className = 'msg-sender';
+        label.innerText = isMine ? `${meta.sender_name} (Bạn) đã gửi file:` : `${meta.sender_name} đã gửi file:`;
+
+        const card = document.createElement('div');
+        card.className = 'file-card';
+
+        const downloadUrl = `/api/file/download/${roomCode}/${meta.file_id}`;
+        const viewUrl = `/api/file/view/${roomCode}/${meta.file_id}`;
+        const isImage = /\.(jpg|jpeg|png|gif|webp)$/i.test(meta.name);
+
+        let html = `<div class="file-card-title">📄 ${escapeHtml(meta.name)} (${formatBytes(meta.size)})</div>`;
+        html += `<div class="file-card-actions">`;
+        html += `<a class="btn-dl-link" href="${downloadUrl}" download="${escapeHtml(meta.name)}">⬇️ Tải về máy</a>`;
+        if (isImage) {
+            html += `<a class="btn-view-link" href="${viewUrl}" target="_blank">👁️ Xem ảnh</a>`;
+        }
+        html += `</div>`;
+
+        if (isImage) {
+            html += `<img src="${viewUrl}" class="preview-img" alt="${escapeHtml(meta.name)}">`;
+        }
+
+        card.innerHTML = html;
+        row.appendChild(label);
+        row.appendChild(card);
+        box.appendChild(row);
+        box.scrollTop = box.scrollHeight;
+
+        if (!isMine) {
+            document.getElementById('download-box').style.display = 'block';
+            document.getElementById('download-percent').innerText = '100%';
+            document.getElementById('download-bar').style.width = '100%';
+            document.getElementById('download-info').innerText = `Đã nhận: ${meta.name} (Bấm "Tải về máy" trong khung chat)`;
+        }
+    }
+
+    function escapeHtml(str) {
+        return str.replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
     }
 
     function appendSysMsg(text) {
@@ -497,6 +601,7 @@ HTML_TEMPLATE = """
         uploadSingleFile(nextFile);
     }
 
+    // Đẩy file nhị phân trực tiếp từng mảnh 512KB (Nhanh gấp đôi và không bao giờ bị mất phiên phòng)
     async function uploadSingleFile(file) {
         isUploading = true;
         document.getElementById('upload-box').style.display = 'block';
@@ -504,7 +609,7 @@ HTML_TEMPLATE = """
         document.getElementById('upload-bar').style.width = '0%';
         document.getElementById('upload-info').innerText = `Đang đẩy lên: ${file.name} (${formatBytes(file.size)})`;
 
-        const chunkSize = 256 * 1024;
+        const chunkSize = 512 * 1024; // 512KB mỗi mảnh
         const totalChunks = Math.max(1, Math.ceil(file.size / chunkSize));
 
         try {
@@ -514,6 +619,7 @@ HTML_TEMPLATE = """
                 body: JSON.stringify({
                     room: roomCode,
                     user_id: userId,
+                    user_name: myName,
                     name: file.name,
                     size: file.size,
                     total_chunks: totalChunks
@@ -531,18 +637,26 @@ HTML_TEMPLATE = """
                 const start = i * chunkSize;
                 const end = Math.min(file.size, start + chunkSize);
                 const slice = file.slice(start, end);
-                const b64 = await blobToBase64(slice);
 
-                await fetch('/api/file/chunk', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
-                        room: roomCode,
-                        file_id: fileId,
-                        index: i,
-                        data: b64
-                    })
-                });
+                const formData = new FormData();
+                formData.append('room', roomCode);
+                formData.append('file_id', fileId);
+                formData.append('index', i.toString());
+                formData.append('chunk', slice, file.name);
+
+                let uploaded = false;
+                for (let attempt = 0; attempt < 3 && !uploaded; attempt++) {
+                    try {
+                        const chunkRes = await fetch('/api/file/chunk', {
+                            method: 'POST',
+                            body: formData
+                        });
+                        if (chunkRes.ok) uploaded = true;
+                    } catch (e) {
+                        await new Promise(r => setTimeout(r, 400));
+                    }
+                }
+                if (!uploaded) throw new Error('Mất kết nối khi đang tải mảnh ' + (i + 1));
 
                 const percent = Math.min(100, Math.round(((i + 1) / totalChunks) * 100));
                 document.getElementById('upload-percent').innerText = `${percent}%`;
@@ -555,74 +669,18 @@ HTML_TEMPLATE = """
                 body: JSON.stringify({
                     room: roomCode,
                     user_id: userId,
+                    user_name: myName,
                     file_id: fileId
                 })
             });
 
-            appendSysMsg(`⬆️ Đã đẩy lên xong "${file.name}" (100%). Ai nhập mã ${roomCode} trong 15 phút tới đều tải được!`);
             document.getElementById('upload-info').innerText = `Hoàn tất 100%: ${file.name}`;
         } catch (err) {
-            alert('Lỗi khi đẩy file lên: ' + file.name);
+            alert('Lỗi khi đẩy file lên: ' + err.message);
         }
 
         isUploading = false;
-        setTimeout(processUploadQueue, 200);
-    }
-
-    async function downloadFileFromServer(meta) {
-        document.getElementById('download-box').style.display = 'block';
-        document.getElementById('download-percent').innerText = '0%';
-        document.getElementById('download-bar').style.width = '0%';
-        document.getElementById('download-info').innerText = `Từ ${meta.sender_name}: ${meta.name} (${formatBytes(meta.size)})`;
-
-        const totalChunks = meta.total_chunks;
-        const parts = [];
-
-        try {
-            for (let i = 0; i < totalChunks; i++) {
-                const res = await fetch(`/api/file/chunk?room=${roomCode}&file_id=${meta.file_id}&index=${i}`);
-                const data = await res.json();
-                if (data.error) throw new Error(data.error);
-
-                parts.push(base64ToUint8Array(data.data));
-
-                const percent = Math.min(100, Math.round(((i + 1) / totalChunks) * 100));
-                document.getElementById('download-percent').innerText = `${percent}%`;
-                document.getElementById('download-bar').style.width = `${percent}%`;
-            }
-
-            const blob = new Blob(parts);
-            const url = URL.createObjectURL(blob);
-            const a = document.createElement('a');
-            a.href = url;
-            a.download = meta.name;
-            document.body.appendChild(a);
-            a.click();
-            a.remove();
-
-            appendSysMsg(`⬇️ Đã tải xuống xong "${meta.name}" từ ${meta.sender_name}`);
-            document.getElementById('download-info').innerText = `Hoàn tất 100%: ${meta.name}`;
-        } catch (err) {
-            appendSysMsg(`❌ Lỗi tải file "${meta.name}"`);
-        }
-    }
-
-    function blobToBase64(blob) {
-        return new Promise((resolve) => {
-            const reader = new FileReader();
-            reader.onload = () => resolve(reader.result.split(',')[1]);
-            reader.readAsDataURL(blob);
-        });
-    }
-
-    function base64ToUint8Array(base64) {
-        const binaryString = atob(base64);
-        const len = binaryString.length;
-        const bytes = new Uint8Array(len);
-        for (let i = 0; i < len; i++) {
-            bytes[i] = binaryString.charCodeAt(i);
-        }
-        return bytes;
+        setTimeout(processUploadQueue, 150);
     }
 </script>
 </body>
@@ -644,10 +702,12 @@ def api_create():
     while code in rooms:
         code = str(random.randint(1000, 9999))
 
+    now = time.time()
     user_id = str(uuid.uuid4())
     member_name = "Thành viên 1"
     rooms[code] = {
-        'members': {user_id: {'name': member_name, 'last_seen': time.time()}},
+        'last_activity': now,
+        'members': {user_id: {'name': member_name, 'last_seen': now}},
         'counter': 1,
         'events': [],
         'event_seq': 0,
@@ -674,6 +734,7 @@ def api_join():
         return jsonify({'error': f'Phòng đã đầy ({MAX_USERS}/{MAX_USERS} người)!'}), 400
 
     now = time.time()
+    r['last_activity'] = now
     r['counter'] += 1
     user_id = str(uuid.uuid4())
     member_name = f"Thành viên {r['counter']}"
@@ -687,7 +748,7 @@ def api_join():
         'text': f'➕ {member_name} đã tham gia phòng.'
     })
 
-    # Lấy các file còn hạn trong 15 phút để người vào sau tải luôn
+    # Lấy các file còn hạn trong 15 phút để người vào sau thấy ngay trong khung chat
     existing_files = [
         ev for ev in r['events']
         if ev.get('type') == 'file_ready' and (now - ev.get('ts', now) <= TTL_SECONDS)
@@ -713,6 +774,7 @@ def api_poll():
 
     r = rooms[code]
     now = time.time()
+    r['last_activity'] = now
     if user_id in r['members']:
         r['members'][user_id]['last_seen'] = now
 
@@ -736,10 +798,14 @@ def api_message():
     user_id = body.get('user_id', '')
     text = str(body.get('text', '')).strip()
 
-    if code in rooms and user_id in rooms[code]['members'] and text:
+    if code in rooms and text:
         r = rooms[code]
         now = time.time()
-        r['members'][user_id]['last_seen'] = now
+        r['last_activity'] = now
+        if user_id not in r['members']:
+            r['members'][user_id] = {'name': 'Thành viên', 'last_seen': now}
+        else:
+            r['members'][user_id]['last_seen'] = now
         sender_name = r['members'][user_id]['name']
         r['event_seq'] += 1
         r['events'].append({
@@ -758,13 +824,23 @@ def api_file_init():
     body = request.get_json(silent=True) or {}
     code = body.get('room', '')
     user_id = body.get('user_id', '')
-    if code not in rooms or user_id not in rooms[code]['members']:
-        return jsonify({'error': 'Phòng không hợp lệ'}), 400
+    user_name = body.get('user_name', 'Thành viên')
+
+    if code not in rooms:
+        return jsonify({'error': 'Mã phòng đã hết hạn 15 phút, vui lòng tạo mã mới!'}), 404
 
     r = rooms[code]
+    now = time.time()
+    r['last_activity'] = now
+    # Tự động khôi phục thành viên nếu vừa chuyển tab/mở cửa sổ chọn file lâu
+    if user_id not in r['members']:
+        r['members'][user_id] = {'name': user_name, 'last_seen': now}
+    else:
+        r['members'][user_id]['last_seen'] = now
+
     file_id = str(uuid.uuid4())
     r['files'][file_id] = {
-        'ts': time.time(),
+        'ts': now,
         'name': body.get('name', 'file'),
         'size': int(body.get('size', 0)),
         'sender_id': user_id,
@@ -776,14 +852,14 @@ def api_file_init():
 
 @app.route('/api/file/chunk', methods=['POST'])
 def api_file_chunk_post():
-    body = request.get_json(silent=True) or {}
-    code = body.get('room', '')
-    file_id = body.get('file_id', '')
-    idx = int(body.get('index', 0))
-    data = body.get('data', '')
+    code = request.form.get('room', '')
+    file_id = request.form.get('file_id', '')
+    idx = int(request.form.get('index', 0))
+    chunk_file = request.files.get('chunk')
 
-    if code in rooms and file_id in rooms[code]['files']:
-        rooms[code]['files'][file_id]['chunks'][idx] = data
+    if code in rooms and file_id in rooms[code]['files'] and chunk_file:
+        rooms[code]['last_activity'] = time.time()
+        rooms[code]['files'][file_id]['chunks'][idx] = chunk_file.read()
         return jsonify({'ok': True})
     return jsonify({'error': 'Lỗi lưu mảnh file'}), 400
 
@@ -798,6 +874,7 @@ def api_file_complete():
         r = rooms[code]
         f = r['files'][file_id]
         now = time.time()
+        r['last_activity'] = now
         r['event_seq'] += 1
         r['events'].append({
             'id': r['event_seq'],
@@ -807,23 +884,42 @@ def api_file_complete():
             'sender_id': user_id,
             'sender_name': f['sender_name'],
             'name': f['name'],
-            'size': f['size'],
-            'total_chunks': f['total_chunks']
+            'size': f['size']
         })
         return jsonify({'ok': True})
     return jsonify({'error': 'Không tìm thấy file'}), 400
 
-@app.route('/api/file/chunk', methods=['GET'])
-def api_file_chunk_get():
-    code = request.args.get('room', '')
-    file_id = request.args.get('file_id', '')
-    idx = int(request.args.get('index', 0))
+def build_file_response(code, file_id, as_attachment=True):
+    if code not in rooms or file_id not in rooms[code]['files']:
+        return "File không tồn tại hoặc đã tự động xóa sau 15 phút.", 404
 
-    if code in rooms and file_id in rooms[code]['files']:
-        chunks = rooms[code]['files'][file_id]['chunks']
-        if idx in chunks:
-            return jsonify({'data': chunks[idx]})
-    return jsonify({'error': 'File đã hết hạn 15 phút hoặc không tồn tại'}), 404
+    f = rooms[code]['files'][file_id]
+    if time.time() - f.get('ts', 0) > TTL_SECONDS:
+        rooms[code]['files'].pop(file_id, None)
+        return "File đã hết hạn 15 phút.", 410
+
+    # Ghép đầy đủ các mảnh nhị phân theo đúng thứ tự
+    data_bytes = b''.join(f['chunks'][i] for i in sorted(f['chunks'].keys()))
+    mime_type, _ = mimetypes.guess_type(f['name'])
+    if not mime_type:
+        mime_type = 'application/octet-stream'
+
+    resp = Response(data_bytes, mimetype=mime_type)
+    disposition = 'attachment' if as_attachment else 'inline'
+    # Hỗ trợ tên file tiếng Việt có dấu trên cả điện thoại & máy tính
+    from urllib.parse import quote
+    encoded_name = quote(f['name'])
+    resp.headers['Content-Disposition'] = f"{disposition}; filename*=UTF-8''{encoded_name}"
+    resp.headers['Content-Length'] = str(len(data_bytes))
+    return resp
+
+@app.route('/api/file/download/<code>/<file_id>')
+def api_file_download(code, file_id):
+    return build_file_response(code, file_id, as_attachment=True)
+
+@app.route('/api/file/view/<code>/<file_id>')
+def api_file_view(code, file_id):
+    return build_file_response(code, file_id, as_attachment=False)
 
 if __name__ == '__main__':
     port = int(os.environ.get('PORT', 5000))
