@@ -17,7 +17,9 @@ HTML_TEMPLATE = """
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Chuyển Dữ Liệu & Chat Nhóm (Tối đa 10 người) - Nguyễn Huy Lê</title>
-    <script src="https://socket.io"></script>
+    <!-- Tải Socket.IO từ CDN chính và tự động dự phòng CDN phụ nếu bị chặn -->
+    <script src="https://socket.io"
+            onerror="this.onerror=null;this.src='https://cloudflare.com';"></script>
     <style>
         body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #eef2f6; margin: 0; padding: 16px; display: flex; justify-content: center; }
         .container { background: white; width: 100%; max-width: 520px; border-radius: 14px; box-shadow: 0 6px 20px rgba(0,0,0,0.08); padding: 20px; }
@@ -35,9 +37,9 @@ HTML_TEMPLATE = """
         .anim-packet { animation: packetMove 1.6s infinite linear; }
 
         .rainbow-text {
-            font-size: 19px;
+            font-size: 18px;
             font-weight: 800;
-            margin: 4px 0 0 0;
+            margin: 6px 0 0 0;
             animation: rainbowBlink 1.2s infinite alternate;
         }
         @keyframes rainbowBlink {
@@ -49,8 +51,8 @@ HTML_TEMPLATE = """
             100% { color: #e11d48; text-shadow: 0 0 8px rgba(225,29,72,0.45); transform: scale(1); }
         }
 
-        h2 { text-align: center; color: #1e293b; margin: 8px 0 10px 0; font-size: 20px; }
-        .server-status { text-align: center; font-size: 12px; margin-bottom: 12px; font-weight: 600; }
+        h2 { text-align: center; color: #1e293b; margin: 8px 0 8px 0; font-size: 20px; }
+        .server-status { text-align: center; font-size: 13px; margin-bottom: 12px; font-weight: 700; }
         
         /* Khung dấu + chọn file */
         .plus-upload-box {
@@ -173,7 +175,7 @@ HTML_TEMPLATE = """
         </svg>
 
         <!-- Dòng chữ nhấp nháy nhiều màu -->
-        <div class="rainbow-text">✨ Nguyễn Huy Lê xin chào các bạn ✨</div>
+        <div class="rainbow-text">Nguyễn Huy Lê xin chào các bạn ('.')(~.~)</div>
     </div>
 
     <h2>⚡ Truyền Dữ Liệu & Chat Nhóm (Tối đa 10 người)</h2>
@@ -252,134 +254,151 @@ HTML_TEMPLATE = """
 </div>
 
 <script>
-    const socket = io({
-        transports: ['websocket', 'polling']
-    });
-
+    let socket = null;
     let roomCode = '';
     let myName = '';
     let memberCount = 1;
     let pendingFiles = [];
     let isSending = false;
 
-    socket.on('connect', () => {
-        const st = document.getElementById('server-status');
-        st.innerText = '🟢 Máy chủ đã sẵn sàng';
-        st.style.color = '#16a34a';
-    });
+    function initSocket() {
+        if (typeof io === 'undefined') {
+            setTimeout(initSocket, 300);
+            return;
+        }
+        socket = io({
+            transports: ['polling', 'websocket']
+        });
 
-    socket.on('disconnect', () => {
-        const st = document.getElementById('server-status');
-        st.innerText = '🔴 Mất kết nối máy chủ, đang thử nối lại...';
-        st.style.color = '#dc2626';
-    });
+        socket.on('connect', () => {
+            const st = document.getElementById('server-status');
+            st.innerText = '🟢 Máy chủ đã sẵn sàng';
+            st.style.color = '#16a34a';
+        });
 
-    // Khi bấm dấu + chọn file ở màn hình đầu
+        socket.on('disconnect', () => {
+            const st = document.getElementById('server-status');
+            st.innerText = '🔴 Mất kết nối máy chủ, đang nối lại...';
+            st.style.color = '#dc2626';
+        });
+
+        socket.on('room_joined_success', (data) => {
+            roomCode = data.room;
+            myName = data.your_name;
+            memberCount = data.count;
+
+            document.getElementById('setup-screen').style.display = 'none';
+            document.getElementById('workspace').style.display = 'block';
+            document.getElementById('active-room').innerText = roomCode;
+            updateMemberBadge(memberCount);
+
+            appendSysMsg(`Đã tạo/vào phòng mã ${roomCode} (${myName}).`);
+            if (pendingFiles.length > 0) {
+                const names = pendingFiles.map(f => f.name).join(', ');
+                appendSysMsg(`📦 Đã sẵn sàng ${pendingFiles.length} file (${names}). Bên kia chỉ cần nhập mã ${roomCode} là file tự động tải về!`);
+            }
+        });
+
+        socket.on('error_msg', (data) => alert(data.msg));
+
+        socket.on('room_update', (data) => {
+            memberCount = data.count;
+            updateMemberBadge(memberCount);
+            if (data.notice) {
+                appendSysMsg(data.notice);
+            }
+            if (memberCount >= 2 && pendingFiles.length > 0 && !isSending) {
+                processFileQueue();
+            }
+        });
+
+        socket.on('group_message', (data) => {
+            appendChat(data.text, 'peer', data.sender);
+        });
+
+        socket.on('group_file_meta', (meta) => {
+            incomingFileInfo = meta;
+            receivedBuffers = [];
+            receivedSize = 0;
+
+            document.getElementById('download-box').style.display = 'block';
+            document.getElementById('download-percent').innerText = '0%';
+            document.getElementById('download-bar').style.width = '0%';
+            document.getElementById('download-info').innerText = `Từ ${meta.sender}: ${meta.name} (${formatBytes(meta.size)})`;
+        });
+
+        socket.on('group_file_chunk', (data) => {
+            if (!incomingFileInfo) return;
+            const chunk = data instanceof ArrayBuffer ? data : new Uint8Array(data).buffer;
+            receivedBuffers.push(chunk);
+            receivedSize += chunk.byteLength;
+
+            const percent = Math.min(100, Math.round((receivedSize / incomingFileInfo.size) * 100));
+            document.getElementById('download-percent').innerText = `${percent}%`;
+            document.getElementById('download-bar').style.width = `${percent}%`;
+
+            if (receivedSize >= incomingFileInfo.size) {
+                const blob = new Blob(receivedBuffers);
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = incomingFileInfo.name;
+                document.body.appendChild(a);
+                a.click();
+                a.remove();
+
+                appendSysMsg(`⬇️ Đã tải xuống xong file "${incomingFileInfo.name}" từ ${incomingFileInfo.sender}`);
+                document.getElementById('download-info').innerText = `Hoàn tất 100%: ${incomingFileInfo.name}`;
+                receivedBuffers = [];
+                incomingFileInfo = null;
+            }
+        });
+    }
+
+    initSocket();
+
     function handleInitialFiles(fileList) {
         if (!fileList || fileList.length === 0) return;
+        if (!socket || !socket.connected) {
+            alert('Máy chủ đang khởi động, vui lòng đợi dòng trạng thái chuyển sang 🟢 Máy chủ đã sẵn sàng rồi thử lại!');
+            return;
+        }
         pendingFiles = Array.from(fileList);
         document.getElementById('queued-files-info').innerText = `Đang tạo mã 4 số cho ${pendingFiles.length} file...`;
         socket.emit('create_room');
     }
 
-    // Khi bấm nút Tạo Mã Nhắn Tin
     function createChatOnlyRoom() {
+        if (!socket || !socket.connected) {
+            alert('Máy chủ đang khởi động, vui lòng đợi dòng trạng thái chuyển sang 🟢 Máy chủ đã sẵn sàng rồi thử lại!');
+            return;
+        }
         pendingFiles = [];
         socket.emit('create_room');
     }
 
-    socket.on('room_joined_success', (data) => {
-        roomCode = data.room;
-        myName = data.your_name;
-        memberCount = data.count;
-
-        document.getElementById('setup-screen').style.display = 'none';
-        document.getElementById('workspace').style.display = 'block';
-        document.getElementById('active-room').innerText = roomCode;
-        updateMemberBadge(memberCount);
-
-        appendSysMsg(`Đã tạo/vào phòng mã ${roomCode} (${myName}).`);
-        if (pendingFiles.length > 0) {
-            const names = pendingFiles.map(f => f.name).join(', ');
-            appendSysMsg(`📦 Đã sẵn sàng ${pendingFiles.length} file (${names}). Bên kia chỉ cần nhập mã ${roomCode} là file tự động tải về!`);
-        }
-    });
-
     function joinRoom() {
+        if (!socket || !socket.connected) {
+            alert('Máy chủ đang khởi động, vui lòng đợi 🟢 Máy chủ đã sẵn sàng!');
+            return;
+        }
         const code = document.getElementById('room-input').value.trim();
         if (code.length !== 4) return alert('Vui lòng nhập đủ 4 chữ số!');
         socket.emit('join_room', { room: code });
     }
 
-    socket.on('error_msg', (data) => alert(data.msg));
-
-    socket.on('room_update', (data) => {
-        memberCount = data.count;
-        updateMemberBadge(memberCount);
-        if (data.notice) {
-            appendSysMsg(data.notice);
-        }
-        // Khi có người thứ 2 nhập mã 4 số vào phòng, tự động đẩy file lên ngay
-        if (memberCount >= 2 && pendingFiles.length > 0 && !isSending) {
-            processFileQueue();
-        }
-    });
-
     function updateMemberBadge(count) {
         document.getElementById('conn-mode').innerText = `● Nhóm: ${count}/10 người`;
     }
 
-    // Nhận dữ liệu nhóm (Chat hoặc File)
     let incomingFileInfo = null;
     let receivedBuffers = [];
     let receivedSize = 0;
 
-    socket.on('group_message', (data) => {
-        appendChat(data.text, 'peer', data.sender);
-    });
-
-    socket.on('group_file_meta', (meta) => {
-        incomingFileInfo = meta;
-        receivedBuffers = [];
-        receivedSize = 0;
-
-        document.getElementById('download-box').style.display = 'block';
-        document.getElementById('download-percent').innerText = '0%';
-        document.getElementById('download-bar').style.width = '0%';
-        document.getElementById('download-info').innerText = `Từ ${meta.sender}: ${meta.name} (${formatBytes(meta.size)})`;
-    });
-
-    socket.on('group_file_chunk', (data) => {
-        if (!incomingFileInfo) return;
-        const chunk = data instanceof ArrayBuffer ? data : new Uint8Array(data).buffer;
-        receivedBuffers.push(chunk);
-        receivedSize += chunk.byteLength;
-
-        const percent = Math.min(100, Math.round((receivedSize / incomingFileInfo.size) * 100));
-        document.getElementById('download-percent').innerText = `${percent}%`;
-        document.getElementById('download-bar').style.width = `${percent}%`;
-
-        if (receivedSize >= incomingFileInfo.size) {
-            const blob = new Blob(receivedBuffers);
-            const url = URL.createObjectURL(blob);
-            const a = document.createElement('a');
-            a.href = url;
-            a.download = incomingFileInfo.name;
-            document.body.appendChild(a);
-            a.click();
-            a.remove();
-
-            appendSysMsg(`⬇️ Đã tải xuống xong file "${incomingFileInfo.name}" từ ${incomingFileInfo.sender}`);
-            document.getElementById('download-info').innerText = `Hoàn tất 100%: ${incomingFileInfo.name}`;
-            receivedBuffers = [];
-            incomingFileInfo = null;
-        }
-    });
-
     function sendMessage() {
         const input = document.getElementById('msg-input');
         const text = input.value.trim();
-        if (!text) return;
+        if (!text || !socket) return;
         socket.emit('group_message', { room: roomCode, text: text });
         appendChat(text, 'me', myName);
         input.value = '';
