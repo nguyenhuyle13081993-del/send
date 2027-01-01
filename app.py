@@ -159,7 +159,7 @@ HTML_TEMPLATE = """
         </svg>
 
         <!-- Dòng chữ nhấp nháy nhiều màu -->
-        <div class="rainbow-text">✨ NGuyễn Huy Lê xin chào các bạn ✨</div>
+        <div class="rainbow-text">✨ Nguyễn Huy Lê xin chào các bạn ✨</div>
     </div>
 
     <h2>⚡ Truyền Dữ Liệu & Chat Nhóm (Tối đa 10 người)</h2>
