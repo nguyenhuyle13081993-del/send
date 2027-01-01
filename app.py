@@ -6,7 +6,7 @@ from flask_socketio import SocketIO, join_room, emit
 app = Flask(__name__)
 app.config['SECRET_KEY'] = 'nguyen-huy-le-p2p-2027'
 # Tăng max_http_buffer_size lên 50MB để dự phòng trường hợp cần relay qua server
-socketio = SocketIO(app, cors_allowed_origins="*", async_mode='eventlet', max_http_buffer_size=50 * 1024 * 1024)
+socketio = SocketIO(app, cors_allowed_origins="*", async_mode='threading', max_http_buffer_size=50 * 1024 * 1024)
 
 rooms = {}
 
